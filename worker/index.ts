@@ -211,6 +211,14 @@ async function loop(platform: Platform) {
       wait = await tick(platform);
     } catch (e) {
       const msg = (e as Error).message;
+      if (/profile is already in use|Opening in existing browser session/i.test(msg)) {
+        // Another worker (or `npm run login`) already has the agent's Chrome open.
+        const tip = "Another worker or login window is already using the agent's Chrome. Run ONE worker: `npm run worker` does LinkedIn and Wellfound together.";
+        logEvent(tip, null, "error");
+        setWorkerStatus("blocked", tip);
+        console.error(`\n${tip}\n`);
+        process.exit(1);
+      }
       logEvent(`${platform} worker error: ${msg}`, null, "error");
       setWorkerStatus("blocked", `${platform}: ${msg.slice(0, 200)}`);
       if (/Target page, context or browser has been closed/i.test(msg)) tabs.delete(platform);
