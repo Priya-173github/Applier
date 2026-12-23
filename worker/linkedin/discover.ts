@@ -188,7 +188,7 @@ export async function readJob(page: Page, id: string) {
  * Runs the saved searches and stores new jobs. Returns how many new jobs were added.
  * Stops once `want` new jobs are found.
  */
-export async function discoverLinkedIn(page: Page, settings: Settings, want: number): Promise<{ added: number; checked: number }> {
+export async function discoverLinkedIn(page: Page, settings: Settings, want: number, onFound?: (externalId: string) => Promise<void>): Promise<{ added: number; checked: number }> {
   // `want` = how many new jobs to read this turn (eligible or not).
   let checked = 0;
   if (!(await ensureLoggedIn(page))) return { added: 0, checked: 0 };
@@ -265,7 +265,10 @@ export async function discoverLinkedIn(page: Page, settings: Settings, want: num
             id, `https://www.linkedin.com/jobs/view/${id}/`, j.title, j.company, j.location, j.description,
             j.topCard.slice(0, 300), postedHours, applicants, j.easy ? "easy" : j.external ? "external" : "unknown", status, reason,
           );
-          if (status === "discovered") added++;
+          if (status === "discovered") {
+            added++;
+            await onFound?.(id); // score now, and apply right away if it qualifies
+          }
         } catch (e) {
           logEvent(`Could not read job ${id}: ${(e as Error).message}`, null, "warn");
         }

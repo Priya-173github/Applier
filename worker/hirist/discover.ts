@@ -91,7 +91,7 @@ export async function readHiristJob(page: Page, url: string) {
   });
 }
 
-export async function discoverHirist(page: Page, settings: Settings, want: number): Promise<{ added: number; checked: number }> {
+export async function discoverHirist(page: Page, settings: Settings, want: number, onFound?: (externalId: string) => Promise<void>): Promise<{ added: number; checked: number }> {
   let checked = 0, added = 0;
   const today = new Date().toLocaleDateString("en-CA");
   const exCompanies = settings.excludeCompanies.map((c) => c.toLowerCase());
@@ -130,7 +130,10 @@ export async function discoverHirist(page: Page, settings: Settings, want: numbe
            VALUES('hirist', ?, ?, ?, ?, '', ?, 'hirist', ?, ?)`,
           id, url, j.title, j.company, j.description, status, reason,
         );
-        if (status === "discovered") added++;
+        if (status === "discovered") {
+          added++;
+          await onFound?.(id); // score now, and apply right away if it qualifies
+        }
       } catch (e) {
         logEvent(`Could not read Hirist job ${id}: ${(e as Error).message.split("\n")[0]}`, null, "warn");
       }

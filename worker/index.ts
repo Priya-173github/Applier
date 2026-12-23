@@ -34,8 +34,17 @@ async function scorePending(s: Settings, platform: Platform) {
     "SELECT id, title, company, location, description FROM jobs WHERE status = 'discovered' AND platform = ? ORDER BY id LIMIT 15",
     platform,
   );
-  // Score a few at once: the model calls are the slow part.
-  const scoreOne = async (j: (typeof pending)[number]) => {
+  for (let i = 0; i < pending.length; i += 4) {
+    const batch = pending.slice(i, i + 4);
+    setWorkerStatus("scoring", batch.map((j) => `${j.title} @ ${j.company}`).join(", ").slice(0, 200));
+    await Promise.all(batch.map((j) => scoreOne(s, profile, j)));
+  }
+}
+
+type PendingJob = { id: number; title: string; company: string; location: string; description: string };
+
+/** Score one job; it becomes 'queued' (good enough to apply) or 'skipped'. Returns true when queued. */
+async function scoreOne(s: Settings, profile: ReturnType<typeof getProfile>, j: PendingJob): Promise<boolean> {
     try {
       const r = await scoreJob(modelFor("scoring", s.scoringModel), profile, j);
       const score = Math.round(r.score);
@@ -45,16 +54,12 @@ async function scorePending(s: Settings, platform: Platform) {
         score, JSON.stringify(r), ok ? "queued" : "skipped", ok ? null : `Match ${score}% is below ${s.minScore}%`, j.id,
       );
       logEvent(`Scored ${score}% - ${j.title} @ ${j.company}${ok ? "" : " (skipped)"}`, j.id);
+      return ok;
     } catch (e) {
       logEvent(`Scoring failed: ${(e as Error).message}`, j.id, "error");
       if (/api[_ ]key|authentication|credit|Gemini 40[13]|PERMISSION_DENIED/i.test((e as Error).message)) throw e;
+      return false;
     }
-  };
-  for (let i = 0; i < pending.length; i += 4) {
-    const batch = pending.slice(i, i + 4);
-    setWorkerStatus("scoring", batch.map((j) => `${j.title} @ ${j.company}`).join(", ").slice(0, 200));
-    await Promise.all(batch.map(scoreOne));
-  }
 }
 
 function nextJob(platform: Platform) {
@@ -153,28 +158,13 @@ async function tick(platform: Platform): Promise<number> {
 
   const page = await tabFor(platform, s);
   const BATCH = 10;
-
-  // 1. Read the next 10 new jobs (eligible or not), then score them.
-  await scorePending(s, platform);
   let applied = 0;
-  if (!nextJob(platform)) {
-    status("discovering", `reading the next ${BATCH} jobs`);
-    const { added, checked } = platform === "wellfound" ? await discoverWellfound(page, s, BATCH) : platform === "hirist" ? await discoverHirist(page, s, BATCH) : await discoverLinkedIn(page, s, BATCH);
-    logEvent(`${name}: read ${checked} new job(s), ${added} passed the filters`);
-    await scorePending(s, platform);
-    if (!checked) {
-      // Nothing new left to read: rest this platform; the other one keeps going.
-      const mins = s.fastMode ? 2 : 20;
-      kvSet(`rest:${platform}`, Date.now() + mins * 60_000);
-      status("idle", `no new jobs to read; checking again in ${mins} min`);
-      return mins * 60_000;
-    }
-  }
+  let stop = false; // login needed / site limit / target reached / paused
 
-  // 2. Apply to every eligible job from this batch (and any left in the queue), up to 10 per turn.
-  for (let job = nextJob(platform); job && applied < BATCH; job = nextJob(platform)) {
+  type QueuedJob = NonNullable<ReturnType<typeof nextJob>>;
+  const applyOne = async (job: QueuedJob) => {
     const done = appliedToday(platform);
-    if (done >= target || kvGet(`limit:${platform}`, "") === today() || getSettings().paused) break;
+    if (done >= target || kvGet(`limit:${platform}`, "") === today() || getSettings().paused) { stop = true; return; }
     status("applying", `${job.title} @ ${job.company} (${done}/${target} today)`);
     run("UPDATE jobs SET status = 'applying', attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?", job.id);
     let result;
@@ -192,13 +182,15 @@ async function tick(platform: Platform): Promise<number> {
       run("UPDATE jobs SET status = 'queued', attempts = attempts - 1 WHERE id = ?", job.id);
       kvSet(`rest:${platform}`, Date.now() + 10 * 60_000);
       status("blocked", "waiting for you to log in (see Action needed)");
-      break;
+      stop = true;
+      return;
     }
     if (result.status === "limit_reached") {
       kvSet(`limit:${platform}`, today());
       run("UPDATE jobs SET status = 'queued' WHERE id = ?", job.id);
       logEvent(result.reason!, job.id, "warn");
-      break;
+      stop = true;
+      return;
     }
     run(
       `UPDATE jobs SET status = ?, reason = ?, answers_json = ?, screenshot = COALESCE(?, screenshot),
@@ -209,6 +201,42 @@ async function tick(platform: Platform): Promise<number> {
       result.status === "failed" ? "warn" : "info");
     if (result.status === "applied") applied++;
     await sleep(rand(s.delaySeconds.min, s.delaySeconds.max) * 1000);
+  };
+
+  // 1. Jobs already waiting go first: leftovers not yet scored (e.g. a model call failed),
+  //    then scored ones (e.g. retries after you answered a question).
+  await scorePending(s, platform);
+
+  for (let job = nextJob(platform); job && !stop && applied < BATCH; job = nextJob(platform)) await applyOne(job);
+  if (stop) return 0;
+
+  // 2. Read the next 10 new jobs. Each one is scored as soon as it's read, and applied to
+  //    straight away if it meets your minimum score, before the next job is read.
+  const profile = getProfile();
+  const onFound = async (externalId: string) => {
+    if (stop) return;
+    const j = get<PendingJob>(
+      "SELECT id, title, company, location, description FROM jobs WHERE platform = ? AND external_id = ? AND status = 'discovered'",
+      platform, externalId,
+    );
+    if (!j) return;
+    status("scoring", `${j.title} @ ${j.company}`);
+    if (!(await scoreOne(s, profile, j))) return;
+    const q = get<QueuedJob>("SELECT id, external_id, url, title, company, attempts FROM jobs WHERE id = ? AND status = 'queued'", j.id);
+    if (q) await applyOne(q);
+  };
+  status("discovering", `reading the next ${BATCH} jobs`);
+  const { added, checked } =
+    platform === "wellfound" ? await discoverWellfound(page, s, BATCH, onFound)
+    : platform === "hirist" ? await discoverHirist(page, s, BATCH, onFound)
+    : await discoverLinkedIn(page, s, BATCH, onFound);
+  logEvent(`${name}: read ${checked} new job(s), ${added} passed the filters, applied to ${applied}`);
+  if (!checked) {
+    // Nothing new left to read: rest this platform; the others keep going.
+    const mins = s.fastMode ? 2 : 20;
+    kvSet(`rest:${platform}`, Date.now() + mins * 60_000);
+    status("idle", `no new jobs to read; checking again in ${mins} min`);
+    return mins * 60_000;
   }
   return 0; // turn finished: hand over to the next platform
 }

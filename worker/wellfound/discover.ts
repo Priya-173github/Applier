@@ -135,7 +135,7 @@ export async function readWellfoundJob(page: Page, url: string) {
 }
 
 /** Finds new Wellfound jobs, applies your filters, stores them. Returns how many were added. */
-export async function discoverWellfound(page: Page, settings: Settings, want: number): Promise<{ added: number; checked: number }> {
+export async function discoverWellfound(page: Page, settings: Settings, want: number, onFound?: (externalId: string) => Promise<void>): Promise<{ added: number; checked: number }> {
   // `want` = how many new jobs to read this turn (eligible or not).
   let checked = 0;
   const today = new Date().toLocaleDateString("en-CA");
@@ -186,7 +186,10 @@ export async function discoverWellfound(page: Page, settings: Settings, want: nu
            VALUES('wellfound', ?, ?, ?, ?, '', ?, 'wellfound', ?, ?)`,
           id, url, j.title, j.company, `${j.description}\n\nAbout the company:\n${j.about}`, status, reason,
         );
-        if (status === "discovered") added++;
+        if (status === "discovered") {
+          added++;
+          await onFound?.(id); // score now, and apply right away if it qualifies
+        }
       } catch (e) {
         logEvent(`Could not read Wellfound job ${id}: ${(e as Error).message.split("\n")[0]}`, null, "warn");
       }
