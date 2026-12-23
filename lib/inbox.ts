@@ -8,7 +8,7 @@ export const gmailConfigured = () => !!(process.env.GMAIL_USER && process.env.GM
 
 /** Only emails that look job-related are read and sent to the AI. Everything else is ignored. */
 const JOBBY_FROM = /linkedin|indeed|hirist|wellfound|angel\.co|instahyre|naukri|workday|myworkday|greenhouse|lever\.co|ashby|smartrecruiters|icims|taleo|successfactors|zoho.?recruit|darwinbox|keka|freshteam|recruit|talent|careers|hiring|jobs?@|hr@/i;
-const JOBBY_SUBJECT = /your application|application (was )?(sent|received|submitted)|thank(s| you) for (applying|your (application|interest))|applied (to|for)|interview|assessment|take.home|coding (test|challenge|round)|hackerrank|codility|unfortunately|not (be )?moving forward|next steps|verify your email|verification code|one.time (password|code)|\botp\b/i;
+const JOBBY_SUBJECT = /your application|application (was )?(sent|received|submitted)|thank(s| you) for (applying|your (application|interest))|applied (to|for)|interview|assessment|take.home|coding (test|challenge|round)|hackerrank|codility|unfortunately|not (be )?moving forward|next steps/i; // codes/OTPs only count when the sender is a job site (JOBBY_FROM)
 const NOISE = /job alert|jobs you may be interested|recommended jobs|new jobs for you|is hiring|people also viewed|weekly digest|newsletter|webinar|\bupdate\b|pull request|\bPR\b|run failed/i;
 /** Developer tools and other automated senders that are never about applications. */
 const NOISE_FROM = /github|gitlab|bitbucket|atlassian|jira|slack|notion|vercel|render\.com|netlify|figma|google\.com|oracle|medium|substack|discord/i;
