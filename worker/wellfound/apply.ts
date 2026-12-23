@@ -9,7 +9,7 @@ import { readWellfoundJob, wellfoundReady } from "./discover";
 type WfJob = { id: number; external_id: string; title: string; company: string; url: string };
 
 const SUBMIT = /^(send application|submit application|submit|apply|send)$/i;
-const SENT = /application (sent|submitted)|you applied|applied successfully|we('ve| have) sent your application/i;
+const SENT = /application (sent|submitted)|application to .{1,80} (will be|has been|was) sent|will be sent in a few minutes|you applied|applied successfully|we('ve| have) sent your application/i;
 const INTEREST = /interest(s|ed)? you|why (do you want|are you interested|this company|us)|what (excites|draws) you/i;
 
 /** The apply form: a visible dialog holding a text box or submit button, else the page. */
@@ -103,6 +103,10 @@ export async function applyWellfound(page: Page, job: WfJob): Promise<ApplyResul
       (await page.getByRole("button", { name: /^applied$/i }).first().isVisible().catch(() => false));
   }
   const shot = await screenshot(page, `${done ? "wf-applied" : "wf-unsure"}-${job.id}`);
+  if (done) {
+    // Wellfound offers a video intro afterwards: decline it. Never touch "Undo" (it would cancel the application).
+    await page.getByRole("button", { name: /^maybe later$|^not now$|^skip$/i }).or(page.getByText(/^maybe later$/i)).first().click({ timeout: 3000 }).catch(() => {});
+  }
   if (!done) {
     const errs = await form.getByText(/required|please (enter|select)|invalid/i).allInnerTexts().catch(() => [] as string[]);
     logEvent(`Wellfound: no confirmation after submit${errs.length ? ` (${errs.slice(0, 2).join(" | ")})` : ""}; saved page copy ${await saveHtml(page, `wf-unsure-${job.id}`)}`, job.id, "warn");

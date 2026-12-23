@@ -103,8 +103,9 @@ export async function readWellfoundJob(page: Page, url: string) {
     const rawTitle = (document.querySelector("h1") as HTMLElement | null)?.innerText.trim() ?? "";
     // Tab title is usually "<Title> at <Company> • Wellfound".
     const tab = document.title.replace(/\s*[•|–-]\s*Wellfound.*$/i, "");
+    // "<Title> at <Company> • <City> • Remote ..." -> "<Company>"
     const company =
-      (tab.includes(" at ") ? tab.split(" at ").pop()!.trim() : "") ||
+      (tab.includes(" at ") ? tab.split(" at ").pop()!.split(/\s+[•|]\s+/)[0].trim() : "") ||
       ((document.querySelector('a[href^="/company/"]') as HTMLElement | null)?.innerText.trim() ?? "");
     // Some headings read "<Title> at <Company>"; keep just the title.
     const title = company && rawTitle.toLowerCase().endsWith(` at ${company.toLowerCase()}`) ? rawTitle.slice(0, -(company.length + 4)).trim() : rawTitle;
