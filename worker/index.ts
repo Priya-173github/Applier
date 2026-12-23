@@ -9,7 +9,7 @@ else if (fs.existsSync(".env")) process.loadEnvFile(".env");
 import type { BrowserContext } from "playwright";
 import { all, appliedToday, get, kvGet, kvSet, logEvent, run } from "../lib/db";
 import { getProfile, getSettings, setWorkerStatus, type Platform, type Settings } from "../lib/config";
-import { scoreJob } from "../lib/llm";
+import { modelFor, scoreJob } from "../lib/llm";
 import { openBrowser, rand, sleep } from "./browser";
 import { discoverLinkedIn } from "./linkedin/discover";
 import { easyApply } from "./linkedin/easyApply";
@@ -31,7 +31,7 @@ async function scorePending(s: Settings) {
   for (const j of pending) {
     setWorkerStatus("scoring", `${j.title} @ ${j.company}`);
     try {
-      const r = await scoreJob(s.scoringModel, profile, j);
+      const r = await scoreJob(modelFor("scoring", s.scoringModel), profile, j);
       const score = Math.round(r.score);
       const ok = score >= s.minScore;
       run(
@@ -41,7 +41,7 @@ async function scorePending(s: Settings) {
       logEvent(`Scored ${score}% - ${j.title} @ ${j.company}${ok ? "" : " (skipped)"}`, j.id);
     } catch (e) {
       logEvent(`Scoring failed: ${(e as Error).message}`, j.id, "error");
-      if (/api[_ ]key|authentication|credit/i.test((e as Error).message)) throw e;
+      if (/api[_ ]key|authentication|credit|Gemini 40[13]|PERMISSION_DENIED/i.test((e as Error).message)) throw e;
     }
   }
 }
@@ -64,8 +64,8 @@ function setupProblem(): string | null {
   const p = getProfile();
   if (!p.firstName || !p.email || !p.phone) return "Fill in your profile (name, email, phone) in the panel.";
   if (!p.resumeText.trim()) return "Paste your resume text in Profile (used for matching and answering).";
-  if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN && !fs.existsSync(`${process.env.HOME}/.config/anthropic`))
-    return "Set ANTHROPIC_API_KEY in .env.local (or run `ant auth login`).";
+  if (!process.env.GEMINI_API_KEY && !process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN && !fs.existsSync(`${process.env.HOME}/.config/anthropic`))
+    return "Set GEMINI_API_KEY or ANTHROPIC_API_KEY in .env.local.";
   return null;
 }
 

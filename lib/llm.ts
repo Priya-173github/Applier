@@ -2,8 +2,95 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import type { Profile } from "./config";
 
+// ---------- Provider selection ----------
+// LLM_PROVIDER=gemini|anthropic in .env.local. If unset: Gemini when only GEMINI_API_KEY is present.
+
+export type Provider = "anthropic" | "gemini";
+export function provider(): Provider {
+  const p = process.env.LLM_PROVIDER?.toLowerCase();
+  if (p === "gemini" || p === "anthropic") return p;
+  return process.env.GEMINI_API_KEY && !process.env.ANTHROPIC_API_KEY ? "gemini" : "anthropic";
+}
+
+export const DEFAULT_MODELS: Record<Provider, { scoring: string; answer: string }> = {
+  anthropic: { scoring: "claude-haiku-5-5", answer: "claude-sonnet-5-5" },
+  gemini: { scoring: "gemini-3.5-flash-lite", answer: "gemini-3.8-flash" },
+};
+
+/** The configured model, or the provider's default when the setting belongs to the other provider. */
+export function modelFor(kind: "scoring" | "answer", configured: string): string {
+  const prov = provider();
+  const belongs = prov === "gemini" ? configured.startsWith("gemini") : configured.startsWith("claude");
+  return configured && belongs ? configured : DEFAULT_MODELS[prov][kind];
+}
+
+const jsonSchemaOf = (schema: z.ZodType) => {
+  const { $schema, ...rest } = z.toJSONSchema(schema) as Record<string, unknown>;
+  void $schema;
+  return rest;
+};
+
+// ---------- Anthropic ----------
+
 let client: Anthropic | null = null;
 const getClient = () => (client ??= new Anthropic());
+
+async function anthropicJson(opts: { model: string; system: string; user: string; schema: z.ZodType; effort: "low" | "medium" | "high" }): Promise<string> {
+  const isHaiku = opts.model.includes("haiku");
+  const res = await getClient().beta.messages.create({
+    model: opts.model,
+    max_tokens: 4000,
+    system: opts.system,
+    messages: [{ role: "user", content: opts.user }],
+    output_config: { effort: opts.effort, format: { type: "json_schema", schema: jsonSchemaOf(opts.schema) } },
+    // Server-side refusal fallback (not offered for Haiku).
+    ...(isHaiku ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }),
+  });
+  if (res.stop_reason === "refusal") throw new Error("Model declined the request");
+  return res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
+}
+
+// ---------- Gemini (REST) ----------
+
+type GeminiPart = { text: string } | { inline_data: { mime_type: string; data: string } };
+
+async function geminiGenerate(model: string, body: Record<string, unknown>): Promise<string> {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new Error("GEMINI_API_KEY is not set in .env.local");
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+    );
+    if ((res.status === 429 || res.status >= 500) && attempt < 3) {
+      await new Promise((r) => setTimeout(r, 2000 * 2 ** attempt)); // rate limit / overload: back off
+      continue;
+    }
+    const json = (await res.json().catch(() => ({}))) as any;
+    if (!res.ok) throw new Error(`Gemini ${res.status}: ${json?.error?.message ?? res.statusText}`);
+    const text = (json?.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? "").join("");
+    if (!text) throw new Error(`Gemini returned no text (finishReason: ${json?.candidates?.[0]?.finishReason ?? "unknown"})`);
+    return text;
+  }
+}
+
+async function geminiJson(opts: { model: string; system: string; user: string; schema: z.ZodType }): Promise<string> {
+  const schema = jsonSchemaOf(opts.schema);
+  const base = { systemInstruction: { parts: [{ text: opts.system }] }, contents: [{ role: "user", parts: [{ text: opts.user }] }] };
+  try {
+    return await geminiGenerate(opts.model, { ...base, generationConfig: { responseMimeType: "application/json", responseJsonSchema: schema } });
+  } catch (e) {
+    if (!/Gemini 400/.test((e as Error).message)) throw e;
+    // Fallback if this API version rejects responseJsonSchema: describe the schema in the prompt instead.
+    return geminiGenerate(opts.model, {
+      ...base,
+      contents: [{ role: "user", parts: [{ text: `${opts.user}\n\nReply with JSON only, matching this JSON schema:\n${JSON.stringify(schema)}` }] }],
+      generationConfig: { responseMimeType: "application/json" },
+    });
+  }
+}
+
+// ---------- Shared ----------
 
 /** One structured-output call. Returns parsed JSON validated by `schema`, or throws. */
 async function jsonCall<T>(opts: {
@@ -13,22 +100,28 @@ async function jsonCall<T>(opts: {
   schema: z.ZodType<T>;
   effort?: "low" | "medium" | "high";
 }): Promise<T> {
-  const isHaiku = opts.model.includes("haiku");
-  const res = await getClient().beta.messages.create({
-    model: opts.model,
-    max_tokens: 4000,
-    system: opts.system,
-    messages: [{ role: "user", content: opts.user }],
-    output_config: {
-      effort: opts.effort ?? "low",
-      format: { type: "json_schema", schema: z.toJSONSchema(opts.schema) as Record<string, unknown> },
-    },
-    // Server-side refusal fallback (not offered for Haiku).
-    ...(isHaiku ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }),
+  const text = provider() === "gemini"
+    ? await geminiJson(opts)
+    : await anthropicJson({ ...opts, effort: opts.effort ?? "low" });
+  return opts.schema.parse(JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "")));
+}
+
+/** Plain-text transcription of a resume PDF. */
+export async function pdfToText(model: string, pdfBase64: string): Promise<string> {
+  const prompt = "Transcribe this resume as plain text. Keep every fact (dates, companies, titles, skills, numbers). No commentary.";
+  if (provider() === "gemini") {
+    const parts: GeminiPart[] = [{ inline_data: { mime_type: "application/pdf", data: pdfBase64 } }, { text: prompt }];
+    return (await geminiGenerate(model, { contents: [{ role: "user", parts }] })).trim();
+  }
+  const res = await getClient().messages.create({
+    model,
+    max_tokens: 8000,
+    messages: [{ role: "user", content: [
+      { type: "document", source: { type: "base64", media_type: "application/pdf", data: pdfBase64 } },
+      { type: "text", text: prompt },
+    ] }],
   });
-  if (res.stop_reason === "refusal") throw new Error("Model declined the request");
-  const text = res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
-  return opts.schema.parse(JSON.parse(text));
+  return res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("").trim();
 }
 
 export function profileBlock(p: Profile): string {

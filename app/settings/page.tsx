@@ -1,5 +1,6 @@
 import { getSettings } from "@/lib/config";
 import { updateSettings } from "@/lib/actions";
+import { modelFor, provider } from "@/lib/llm";
 
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ saved?: string }> }) {
   const { saved } = await searchParams;
@@ -60,6 +61,10 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
 
         <div className="card" style={{ marginTop: 12 }}>
           <h2 style={{ marginTop: 0 }}>Models</h2>
+          <p className="small muted">
+            Provider: <b>{provider()}</b> (set in .env.local). In use: scoring <b>{modelFor("scoring", s.scoringModel)}</b>, answers{" "}
+            <b>{modelFor("answer", s.answerModel)}</b>. A model name for the other provider is ignored.
+          </p>
           <div className="row">
             <div><label>Job scoring</label><input name="scoringModel" defaultValue={s.scoringModel} /></div>
             <div><label>Answering questions</label><input name="answerModel" defaultValue={s.answerModel} /></div>

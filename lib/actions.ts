@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import Anthropic from "@anthropic-ai/sdk";
+import { modelFor, pdfToText } from "./llm";
 import { DATA_DIR, all, get, run } from "./db";
 import { getProfile, getSettings, saveProfile, saveSettings, type Platform, type Search } from "./config";
 import { saveAnswer } from "./answers";
@@ -117,22 +117,6 @@ export async function updateSettings(form: FormData) {
 
 // ---------- Profile ----------
 
-async function pdfToText(file: string): Promise<string> {
-  const client = new Anthropic();
-  const res = await client.messages.create({
-    model: getSettings().scoringModel,
-    max_tokens: 8000,
-    messages: [{
-      role: "user",
-      content: [
-        { type: "document", source: { type: "base64", media_type: "application/pdf", data: fs.readFileSync(file).toString("base64") } },
-        { type: "text", text: "Transcribe this resume as plain text. Keep every fact (dates, companies, titles, skills, numbers). No commentary." },
-      ],
-    }],
-  });
-  return res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("").trim();
-}
-
 export async function updateProfile(form: FormData) {
   const keys = ["firstName", "lastName", "email", "phone", "phoneCountryCode", "city", "country", "linkedinUrl", "githubUrl", "portfolioUrl",
     "currentTitle", "currentCompany", "currentCtc", "expectedCtc", "workAuthorization", "highestEducation", "facts", "resumeText"] as const;
@@ -152,7 +136,7 @@ export async function updateProfile(form: FormData) {
     p.resumePath = dest;
     if (!String(p.resumeText) && ext === ".pdf") {
       try {
-        p.resumeText = await pdfToText(dest);
+        p.resumeText = await pdfToText(modelFor("scoring", getSettings().scoringModel), fs.readFileSync(dest).toString("base64"));
       } catch (e) {
         note = `&err=${encodeURIComponent("Resume saved, but reading its text failed: " + (e as Error).message.slice(0, 150))}`;
       }

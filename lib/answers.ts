@@ -1,6 +1,6 @@
 import { all, run } from "./db";
 import { getProfile, getSettings, type Profile } from "./config";
-import { answerQuestion } from "./llm";
+import { answerQuestion, modelFor } from "./llm";
 
 export const normalize = (q: string) =>
   q.toLowerCase().replace(/\*|\(required\)|required/g, "").replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
@@ -91,7 +91,7 @@ export async function resolveAnswer(opts: {
     .slice(0, 25)
     .map((x) => x.b);
   try {
-    const r = await answerQuestion({ model: getSettings().answerModel, profile, bank: related, ...opts });
+    const r = await answerQuestion({ model: modelFor("answer", getSettings().answerModel), profile, bank: related, ...opts });
     if (r.source === "unknown" || r.confidence === "low" || !r.answer.trim()) return { answer: null, source: "unknown" };
     const ans = matchOption(r.answer, options);
     return ans ? { answer: ans, source: r.source } : { answer: null, source: "unknown" };
