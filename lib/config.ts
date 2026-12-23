@@ -28,6 +28,8 @@ export interface Settings {
   maxYearsRequired: number;
   /** Wellfound filters (checked by the agent on each job page). */
   wellfound: { minSalaryInr: number; jobTypes: string[]; minCompanySize: number };
+  /** Hirist: experience range sent to Hirist's own filter, and which listing pages to read. */
+  hirist: { minExp: number; maxExp: number; pages: string[] };
   /** Cap every pause at 1 s and type near-instantly. Faster, but LinkedIn is more likely to flag it. */
   fastMode: boolean;
   workHours: { start: number; end: number };
@@ -52,6 +54,14 @@ export const DEFAULT_SETTINGS: Settings = {
   maxYearsRequired: 3,
   fastMode: false,
   wellfound: { minSalaryInr: 1_000_000, jobTypes: ["full time", "cofounder"], minCompanySize: 51 },
+  hirist: {
+    minExp: 1,
+    maxExp: 3,
+    pages: [
+      "jobfeed", "c/mobile-applications-jobs", "k/flutter-jobs", "k/react-native-jobs", "k/android-jobs",
+      "c/full-stack-jobs", "k/python-jobs", "k/fastapi-jobs", "k/nodejs-jobs", "c/backend-development-jobs", "c/frontend-development-jobs",
+    ],
+  },
   workHours: { start: 9, end: 22 },
   delaySeconds: { min: 40, max: 110 },
   headless: false,

@@ -44,6 +44,12 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           <label>One search per line: keywords | location | remote (optional)</label>
           <textarea name="searches" style={{ minHeight: 260 }} defaultValue={searches} placeholder={"Backend Engineer | Bengaluru\nNode.js Developer | India | remote"} />
           <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="generalFeeds" defaultChecked={s.generalFeeds} /> Start with LinkedIn's general feeds (Recommended for you, Easy Apply jobs)</label></div>
+          <h3 style={{ marginTop: 18 }}>Hirist</h3>
+          <div className="row">
+            <div><label>Experience from (years)</label><input name="hiMinExp" type="number" min={0} defaultValue={s.hirist.minExp} /></div>
+            <div><label>to (years)</label><input name="hiMaxExp" type="number" min={0} defaultValue={s.hirist.maxExp} /></div>
+          </div>
+          <div style={{ marginTop: 10 }}><label>Hirist pages to read (one per line, e.g. jobfeed, k/flutter-jobs, c/full-stack-jobs)</label><textarea name="hiPages" defaultValue={s.hirist.pages.join("\n")} style={{ minHeight: 140 }} /></div>
           <h3 style={{ marginTop: 18 }}>Wellfound filters</h3>
           <div className="row">
             <div><label>Minimum salary (₹ per year)</label><input name="wfMinSalary" type="number" min={0} step={100000} defaultValue={s.wellfound.minSalaryInr} /></div>

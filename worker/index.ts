@@ -16,9 +16,11 @@ import { checkInbox, gmailConfigured } from "../lib/inbox";
 import { easyApply } from "./linkedin/easyApply";
 import { discoverWellfound } from "./wellfound/discover";
 import { applyWellfound } from "./wellfound/apply";
+import { discoverHirist } from "./hirist/discover";
+import { applyHirist } from "./hirist/apply";
 
 /** Platforms with a working agent. Others in platformSplit are ignored until built. */
-const BUILT: Platform[] = ["linkedin", "wellfound"];
+const BUILT: Platform[] = ["linkedin", "wellfound", "hirist"];
 const today = () => new Date().toLocaleDateString("en-CA");
 
 function targetFor(platform: Platform, s: Settings) {
@@ -117,7 +119,7 @@ async function maybeCheckInbox() {
 }
 
 async function tick(platform: Platform): Promise<number> {
-  const name = platform === "wellfound" ? "Wellfound" : "LinkedIn";
+  const name = { linkedin: "LinkedIn", wellfound: "Wellfound", hirist: "Hirist", indeed: "Indeed" }[platform];
   const status = (state: Parameters<typeof setWorkerStatus>[0], detail: string) => setWorkerStatus(state, `${name}: ${detail}`);
   await maybeCheckInbox(); // runs even when paused, every 15 min
   const s = getSettings();
@@ -157,7 +159,7 @@ async function tick(platform: Platform): Promise<number> {
   let applied = 0;
   if (!nextJob(platform)) {
     status("discovering", `reading the next ${BATCH} jobs`);
-    const { added, checked } = platform === "wellfound" ? await discoverWellfound(page, s, BATCH) : await discoverLinkedIn(page, s, BATCH);
+    const { added, checked } = platform === "wellfound" ? await discoverWellfound(page, s, BATCH) : platform === "hirist" ? await discoverHirist(page, s, BATCH) : await discoverLinkedIn(page, s, BATCH);
     logEvent(`${name}: read ${checked} new job(s), ${added} passed the filters`);
     await scorePending(s, platform);
     if (!checked) {
@@ -177,13 +179,20 @@ async function tick(platform: Platform): Promise<number> {
     run("UPDATE jobs SET status = 'applying', attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?", job.id);
     let result;
     try {
-      result = platform === "wellfound" ? await applyWellfound(page, job) : await easyApply(page, job);
+      result = platform === "wellfound" ? await applyWellfound(page, job) : platform === "hirist" ? await applyHirist(page, job) : await easyApply(page, job);
     } catch (e) {
       // Unexpected error: keep a screenshot and page copy so it can be diagnosed.
       const shot = await screenshot(page, `error-${job.id}`).catch(() => undefined);
       const html = await saveHtml(page, `error-${job.id}`).catch(() => "");
       logEvent(`${name} error on ${job.title}: ${(e as Error).message.split("\n")[0]} (page copy ${html})`, job.id, "warn");
       result = { status: "failed" as const, reason: (e as Error).message.split("\n")[0], answers: [], screenshot: shot };
+    }
+    if (result.status === "failed" && /login (or security check )?needed/i.test(result.reason ?? "")) {
+      // Not the job's fault: put it back and pause this site until you've logged in.
+      run("UPDATE jobs SET status = 'queued', attempts = attempts - 1 WHERE id = ?", job.id);
+      kvSet(`rest:${platform}`, Date.now() + 10 * 60_000);
+      status("blocked", "waiting for you to log in (see Action needed)");
+      break;
     }
     if (result.status === "limit_reached") {
       kvSet(`limit:${platform}`, today());

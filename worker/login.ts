@@ -10,7 +10,7 @@ import { openBrowser } from "./browser";
 const PAGES: Record<string, string> = {
   linkedin: "https://www.linkedin.com/login",
   indeed: "https://secure.indeed.com/auth",
-  hirist: "https://www.hirist.tech/login",
+  hirist: "https://www.hirist.com/login",
   wellfound: "https://wellfound.com/login",
 };
 
