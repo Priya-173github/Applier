@@ -1,4 +1,4 @@
-import type { BrowserContext, Page } from "playwright";
+import type { Page } from "playwright";
 import { get, kvGet, kvSet, logEvent, run } from "../../lib/db";
 import type { Search, Settings } from "../../lib/config";
 import { pause, saveHtml, screenshot } from "../browser";
@@ -188,8 +188,7 @@ export async function readJob(page: Page, id: string) {
  * Runs the saved searches and stores new jobs. Returns how many new jobs were added.
  * Stops once `want` new jobs are found.
  */
-export async function discoverLinkedIn(ctx: BrowserContext, settings: Settings, want: number): Promise<number> {
-  const page = ctx.pages()[0] ?? (await ctx.newPage());
+export async function discoverLinkedIn(page: Page, settings: Settings, want: number): Promise<number> {
   if (!(await ensureLoggedIn(page))) return 0;
   let added = 0;
   const excludedCompanies = settings.excludeCompanies.map((c) => c.toLowerCase());

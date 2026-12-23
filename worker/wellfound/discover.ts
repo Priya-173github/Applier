@@ -1,4 +1,4 @@
-import type { BrowserContext, Page } from "playwright";
+import type { Page } from "playwright";
 import { get, kvGet, kvSet, logEvent, run } from "../../lib/db";
 import type { Settings } from "../../lib/config";
 import { pause, saveHtml, screenshot } from "../browser";
@@ -126,8 +126,7 @@ export async function readWellfoundJob(page: Page, url: string) {
 }
 
 /** Finds new Wellfound jobs, applies your filters, stores them. Returns how many were added. */
-export async function discoverWellfound(ctx: BrowserContext, settings: Settings, want: number): Promise<number> {
-  const page = ctx.pages()[0] ?? (await ctx.newPage());
+export async function discoverWellfound(page: Page, settings: Settings, want: number): Promise<number> {
   const today = new Date().toLocaleDateString("en-CA");
   const f = settings.wellfound;
   const exCompanies = settings.excludeCompanies.map((c) => c.toLowerCase());
