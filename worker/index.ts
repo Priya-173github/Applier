@@ -12,6 +12,7 @@ import { getProfile, getSettings, setWorkerStatus, type Platform, type Settings 
 import { modelFor, scoreJob } from "../lib/llm";
 import { openBrowser, rand, sleep } from "./browser";
 import { discoverLinkedIn } from "./linkedin/discover";
+import { checkInbox, gmailConfigured } from "../lib/inbox";
 import { easyApply } from "./linkedin/easyApply";
 
 /** Platforms with a working agent. Others in platformSplit are ignored until built. */
@@ -78,7 +79,20 @@ async function browser(s: Settings) {
   return ctx;
 }
 
+let lastInbox = 0;
+async function maybeCheckInbox() {
+  if (!gmailConfigured() || Date.now() - lastInbox < 15 * 60_000) return;
+  lastInbox = Date.now();
+  try {
+    const n = await checkInbox();
+    if (n) logEvent(`Inbox: read ${n} new job email(s)`);
+  } catch (e) {
+    logEvent(`Gmail check failed: ${(e as Error).message}`, null, "warn");
+  }
+}
+
 async function tick(): Promise<number> {
+  await maybeCheckInbox(); // runs even when paused, every 15 min
   const s = getSettings();
   if (s.paused) {
     setWorkerStatus("paused", "Paused from the panel");

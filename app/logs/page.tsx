@@ -28,7 +28,7 @@ function qs(sp: SP, patch: Partial<SP>) {
 
 export default async function Logs({ searchParams }: { searchParams: Promise<SP> }) {
   const sp = await searchParams;
-  const tab = sp.tab === "activity" ? "activity" : "applications";
+  const tab = sp.tab === "activity" || sp.tab === "inbox" ? sp.tab : "applications";
   const range = sp.range ?? "7d";
   const page = Math.max(1, Number(sp.page) || 1);
   const q = sp.q?.trim() ?? "";
@@ -40,6 +40,7 @@ export default async function Logs({ searchParams }: { searchParams: Promise<SP>
       <div className="tabs">
         <Link href={qs({ range }, { tab: "applications" })} className={tab === "applications" ? "on" : ""}>Applications</Link>
         <Link href={qs({ range }, { tab: "activity" })} className={tab === "activity" ? "on" : ""}>Activity log</Link>
+        <Link href={qs({ range }, { tab: "inbox" })} className={tab === "inbox" ? "on" : ""}>Inbox</Link>
       </div>
       <div className="toolbar">
         <div className="chips">
@@ -57,7 +58,7 @@ export default async function Logs({ searchParams }: { searchParams: Promise<SP>
           <a className="btn secondary" href={`/logs/export?range=${range}&status=${sp.status ?? "all"}`}><Icon name="download" size={15} /> Download CSV</a>
         )}
       </div>
-      {tab === "applications" ? <Applications sp={sp} range={range} q={q} page={page} /> : <Activity sp={sp} range={range} q={q} page={page} />}
+      {tab === "applications" ? <Applications sp={sp} range={range} q={q} page={page} /> : tab === "inbox" ? <Inbox sp={sp} range={range} q={q} page={page} /> : <Activity sp={sp} range={range} q={q} page={page} />}
     </>
   );
 }
@@ -193,6 +194,49 @@ function Activity({ sp, range, q, page }: { sp: SP; range: string; q: string; pa
         </table>
       </div>
       <Pager sp={sp} page={page} total={total} size={100} />
+    </>
+  );
+}
+
+const KINDS: [string, string][] = [["all", "All"], ["confirmation", "Confirmations"], ["interview", "Interviews"], ["assessment", "Assessments"], ["rejection", "Rejections"], ["otp", "Codes"], ["other", "Other"]];
+
+function Inbox({ sp, range, q, page }: { sp: SP; range: string; q: string; page: number }) {
+  const kind = sp.status ?? "all";
+  const lastCheck = get<{ value: string }>("SELECT value FROM kv WHERE key = 'inbox:lastCheck'")?.value;
+  const where = [rangeSql("COALESCE(m.received_at, m.created_at)", range), kind === "all" ? "1 = 1" : "m.kind = ?", q ? "(m.subject LIKE ? OR m.company LIKE ? OR m.snippet LIKE ?)" : "1 = 1"].join(" AND ");
+  const params = [...(kind === "all" ? [] : [kind]), ...(q ? [`%${q}%`, `%${q}%`, `%${q}%`] : [])];
+  const total = get<{ n: number }>(`SELECT COUNT(*) n FROM emails m WHERE ${where}`, ...params)?.n ?? 0;
+  const rows = all<{ id: number; received_at: string | null; from_addr: string; subject: string; snippet: string; kind: string; company: string; job_id: number | null; title: string | null }>(
+    `SELECT m.*, j.title FROM emails m LEFT JOIN jobs j ON j.id = m.job_id WHERE ${where} ORDER BY COALESCE(m.received_at, m.created_at) DESC LIMIT ${PAGE} OFFSET ${(page - 1) * PAGE}`,
+    ...params,
+  );
+  const pillFor: Record<string, string> = { confirmation: "applied", interview: "interview", assessment: "queued", rejection: "rejected", otp: "action_needed", other: "" };
+  return (
+    <>
+      <div className="toolbar" style={{ marginBottom: 16 }}>
+        <div className="chips">
+          {KINDS.map(([k, l]) => <Link key={k} href={qs(sp, { status: k, page: "1" })} className={kind === k ? "on" : ""}>{l}</Link>)}
+        </div>
+        <span className="spacer" />
+        <span className="small muted">{process.env.GMAIL_USER ? `Gmail connected · last checked ${lastCheck ? new Date(lastCheck).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "not yet"}` : "Gmail not connected: add GMAIL_USER and GMAIL_APP_PASSWORD to .env"}</span>
+      </div>
+      <div className="card">
+        <table>
+          <thead><tr><th style={{ width: 140 }}>Received</th><th style={{ width: 130 }}>Type</th><th>Email</th><th className="hide-sm">Matched job</th></tr></thead>
+          <tbody>
+            {rows.length === 0 && <tr><td colSpan={4} className="muted">No job emails in this range yet.</td></tr>}
+            {rows.map((m) => (
+              <tr key={m.id}>
+                <td className="small muted">{fmt(m.received_at)}</td>
+                <td><span className={`pill ${pillFor[m.kind] ?? ""}`}>{m.kind}</span></td>
+                <td><div style={{ fontWeight: 600 }}>{m.subject}</div><div className="small muted">{m.snippet}</div></td>
+                <td className="small hide-sm">{m.job_id ? <Link href={`/jobs/${m.job_id}`}>{m.title}{m.company ? ` · ${m.company}` : ""}</Link> : <span className="muted">{m.company || "–"}</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Pager sp={sp} page={page} total={total} />
     </>
   );
 }

@@ -56,6 +56,16 @@ function open(): DatabaseSync {
       answer TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS emails (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      uid INTEGER NOT NULL UNIQUE,
+      received_at TEXT,
+      from_addr TEXT, subject TEXT, snippet TEXT,
+      kind TEXT,                     -- confirmation | rejection | interview | assessment | otp | other
+      company TEXT, title TEXT,
+      job_id INTEGER,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       job_id INTEGER,

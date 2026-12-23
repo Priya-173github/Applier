@@ -225,3 +225,25 @@ export async function answerQuestion(opts: {
     ].filter(Boolean).join("\n\n"),
   });
 }
+
+// ---------- Email classification ----------
+
+const EmailSchema = z.object({
+  kind: z.enum(["confirmation", "rejection", "interview", "assessment", "otp", "other"]),
+  company: z.string().describe("Hiring company named in the email, empty if none"),
+  title: z.string().describe("Job title named in the email, empty if none"),
+  summary: z.string().describe("One short sentence"),
+});
+export type EmailClass = z.infer<typeof EmailSchema>;
+
+export async function classifyEmail(model: string, email: { from: string; subject: string; body: string }) {
+  return jsonCall({
+    model,
+    schema: EmailSchema,
+    system:
+      "You sort a job seeker's emails. kind: confirmation = application received/sent; rejection = not moving forward; " +
+      "interview = invitation or scheduling of an interview/call; assessment = test, assignment or coding challenge; " +
+      "otp = a verification code or email verification link; other = anything else (job alerts, newsletters, recommendations).",
+    user: `From: ${email.from}\nSubject: ${email.subject}\n\n${email.body.slice(0, 4000)}`,
+  });
+}
