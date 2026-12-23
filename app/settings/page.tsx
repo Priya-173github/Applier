@@ -1,0 +1,72 @@
+import { getSettings } from "@/lib/config";
+import { updateSettings } from "@/lib/actions";
+
+export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ saved?: string }> }) {
+  const { saved } = await searchParams;
+  const s = getSettings();
+  const searches = s.searches.map((x) => [x.keywords, x.location, x.remoteOnly ? "remote" : ""].filter((v, i) => v || i < 2).join(" | ")).join("\n");
+  return (
+    <>
+      <h1>Settings</h1>
+      {saved && <div className="card" style={{ borderColor: "var(--ok)", marginBottom: 12 }}>Saved. The agent picks this up within a few seconds.</div>}
+      <form action={updateSettings}>
+        <div className="card">
+          <h2 style={{ marginTop: 0 }}>Daily target</h2>
+          <div className="row">
+            <div><label>Applications per day (total)</label>
+              <select name="dailyTarget" defaultValue={String(s.dailyTarget)}>
+                {[10, 20, 30, 40, 60, 90, 120].map((n) => <option key={n}>{n}</option>)}
+              </select></div>
+            <div><label>Minimum match score (%)</label><input name="minScore" type="number" min={0} max={100} defaultValue={s.minScore} /></div>
+          </div>
+          <label>Split between platforms (%). Only LinkedIn is built so far; it gets the whole target until the others are added.</label>
+          <div className="row">
+            {(["linkedin", "indeed", "hirist", "wellfound"] as const).map((p) => (
+              <div key={p}><label>{p}</label><input name={`split_${p}`} type="number" min={0} max={100} defaultValue={s.platformSplit[p]} /></div>
+            ))}
+          </div>
+        </div>
+
+        <div className="card" style={{ marginTop: 12 }}>
+          <h2 style={{ marginTop: 0 }}>Early apply</h2>
+          <div className="chips"><label><input type="checkbox" name="earlyEnabled" defaultChecked={s.earlyApply.enabled} /> Prefer fresh jobs with few applicants</label></div>
+          <div className="row">
+            <div><label>Only jobs posted within (hours)</label><input name="maxPostedHours" type="number" defaultValue={s.earlyApply.maxPostedHours} /></div>
+            <div><label>Skip jobs with more applicants than</label><input name="maxApplicants" type="number" defaultValue={s.earlyApply.maxApplicants} /></div>
+          </div>
+        </div>
+
+        <div className="card" style={{ marginTop: 12 }}>
+          <h2 style={{ marginTop: 0 }}>What to search</h2>
+          <label>One search per line: keywords | location | remote (optional)</label>
+          <textarea name="searches" defaultValue={searches} placeholder={"Backend Engineer | Bengaluru\nNode.js Developer | India | remote"} />
+          <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="easyApplyOnly" defaultChecked={s.easyApplyOnly} /> Easy Apply only (external company sites come in a later phase)</label></div>
+          <div className="row">
+            <div><label>Exclude companies (comma or new line)</label><textarea name="excludeCompanies" defaultValue={s.excludeCompanies.join("\n")} /></div>
+            <div><label>Exclude titles containing</label><textarea name="excludeTitleKeywords" defaultValue={s.excludeTitleKeywords.join("\n")} /></div>
+          </div>
+        </div>
+
+        <div className="card" style={{ marginTop: 12 }}>
+          <h2 style={{ marginTop: 0 }}>Pacing</h2>
+          <div className="row">
+            <div><label>Work from (hour, 0-23)</label><input name="workStart" type="number" min={0} max={23} defaultValue={s.workHours.start} /></div>
+            <div><label>Until (hour, 1-24)</label><input name="workEnd" type="number" min={1} max={24} defaultValue={s.workHours.end} /></div>
+            <div><label>Delay between applications: min (s)</label><input name="delayMin" type="number" defaultValue={s.delaySeconds.min} /></div>
+            <div><label>max (s)</label><input name="delayMax" type="number" defaultValue={s.delaySeconds.max} /></div>
+          </div>
+          <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="headless" defaultChecked={s.headless} /> Hide the browser window (headless; more likely to be flagged)</label></div>
+        </div>
+
+        <div className="card" style={{ marginTop: 12 }}>
+          <h2 style={{ marginTop: 0 }}>Models</h2>
+          <div className="row">
+            <div><label>Job scoring</label><input name="scoringModel" defaultValue={s.scoringModel} /></div>
+            <div><label>Answering questions</label><input name="answerModel" defaultValue={s.answerModel} /></div>
+          </div>
+        </div>
+        <div className="actions"><button>Save settings</button></div>
+      </form>
+    </>
+  );
+}

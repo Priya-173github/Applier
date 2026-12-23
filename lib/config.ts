@@ -1,0 +1,97 @@
+import { kvGet, kvSet } from "./db";
+
+export type Platform = "linkedin" | "indeed" | "hirist" | "wellfound";
+
+export interface Search {
+  keywords: string;
+  location: string;
+  remoteOnly?: boolean;
+}
+
+export interface Settings {
+  paused: boolean;
+  dailyTarget: number;
+  /** Share of the daily target per platform, in percent. Platforms not built yet are ignored. */
+  platformSplit: Record<Platform, number>;
+  minScore: number;
+  /** Prefer fresh jobs with few applicants. */
+  earlyApply: { enabled: boolean; maxPostedHours: number; maxApplicants: number };
+  easyApplyOnly: boolean;
+  searches: Search[];
+  excludeCompanies: string[];
+  excludeTitleKeywords: string[];
+  workHours: { start: number; end: number };
+  delaySeconds: { min: number; max: number };
+  headless: boolean;
+  scoringModel: string;
+  answerModel: string;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  paused: true,
+  dailyTarget: 30,
+  platformSplit: { linkedin: 100, indeed: 0, hirist: 0, wellfound: 0 },
+  minScore: 60,
+  earlyApply: { enabled: true, maxPostedHours: 72, maxApplicants: 100 },
+  easyApplyOnly: true,
+  searches: [{ keywords: "Software Engineer", location: "India" }],
+  excludeCompanies: [],
+  excludeTitleKeywords: ["intern", "principal", "director"],
+  workHours: { start: 9, end: 22 },
+  delaySeconds: { min: 40, max: 110 },
+  headless: false,
+  scoringModel: "claude-haiku-5-5",
+  answerModel: "claude-sonnet-5-5",
+};
+
+export interface Profile {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  phoneCountryCode: string;
+  city: string;
+  country: string;
+  linkedinUrl: string;
+  githubUrl: string;
+  portfolioUrl: string;
+  totalExperienceYears: number;
+  currentTitle: string;
+  currentCompany: string;
+  currentCtc: string;
+  expectedCtc: string;
+  noticePeriodDays: number;
+  willingToRelocate: boolean;
+  workAuthorization: string;
+  needsSponsorship: boolean;
+  highestEducation: string;
+  /** Free text: anything else the agent may state as fact (skills with years, preferences...). */
+  facts: string;
+  /** Plain-text resume, used for scoring and answering. */
+  resumeText: string;
+  /** Absolute path to the resume PDF uploaded through the panel. */
+  resumePath: string;
+}
+
+export const DEFAULT_PROFILE: Profile = {
+  firstName: "", lastName: "", email: "", phone: "", phoneCountryCode: "+91",
+  city: "", country: "India", linkedinUrl: "", githubUrl: "", portfolioUrl: "",
+  totalExperienceYears: 0, currentTitle: "", currentCompany: "",
+  currentCtc: "", expectedCtc: "", noticePeriodDays: 30, willingToRelocate: true,
+  workAuthorization: "Authorized to work in India", needsSponsorship: false,
+  highestEducation: "", facts: "", resumeText: "", resumePath: "",
+};
+
+export const getSettings = (): Settings => ({ ...DEFAULT_SETTINGS, ...kvGet<Partial<Settings>>("settings", {}) });
+export const saveSettings = (s: Partial<Settings>) => kvSet("settings", { ...getSettings(), ...s });
+export const getProfile = (): Profile => ({ ...DEFAULT_PROFILE, ...kvGet<Partial<Profile>>("profile", {}) });
+export const saveProfile = (p: Partial<Profile>) => kvSet("profile", { ...getProfile(), ...p });
+
+export interface WorkerStatus {
+  state: "idle" | "discovering" | "scoring" | "applying" | "sleeping" | "paused" | "blocked" | "done";
+  detail: string;
+  heartbeat: string;
+}
+export const getWorkerStatus = () => kvGet<WorkerStatus | null>("worker_status", null);
+export const setWorkerStatus = (state: WorkerStatus["state"], detail = "") =>
+  kvSet("worker_status", { state, detail, heartbeat: new Date().toISOString() });

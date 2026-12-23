@@ -1,0 +1,248 @@
+import fs from "node:fs";
+import type { Locator, Page } from "playwright";
+import { resolveAnswer } from "../../lib/answers";
+import { getProfile } from "../../lib/config";
+import { logEvent, run } from "../../lib/db";
+import { pause, rand, screenshot } from "../browser";
+import { ensureLoggedIn } from "./session";
+
+export interface ApplyResult {
+  status: "applied" | "action_needed" | "failed" | "skipped" | "limit_reached";
+  reason?: string;
+  answers: { question: string; answer: string; source: string }[];
+  screenshot?: string;
+}
+
+interface Unknown {
+  question: string;
+  fieldType: string;
+  options: string[];
+}
+
+type Job = { id: number; external_id: string; title: string; company: string };
+
+const clean = (s: string) => {
+  // LinkedIn renders labels twice (visible + screen-reader). Keep the first line, drop the "*".
+  const first = s.split("\n").map((x) => x.trim()).filter(Boolean)[0] ?? "";
+  return first.replace(/\*$/, "").trim();
+};
+
+/** Label text for an input/select inside the Easy Apply modal. */
+async function labelOf(el: Locator): Promise<{ label: string; required: boolean }> {
+  return el.evaluate((node) => {
+    const e = node as HTMLInputElement;
+    let label = "";
+    if (e.id) label = (document.querySelector(`label[for="${CSS.escape(e.id)}"]`) as HTMLElement | null)?.innerText ?? "";
+    if (!label) label = e.getAttribute("aria-label") ?? "";
+    if (!label) {
+      const group = e.closest("[data-test-form-element], .fb-dash-form-element, .jobs-easy-apply-form-element, fieldset");
+      label = (group?.querySelector("label, legend, span") as HTMLElement | null)?.innerText ?? "";
+    }
+    const required = e.required || e.getAttribute("aria-required") === "true" || /\*/.test(label);
+    return { label, required };
+  }).then((r) => ({ label: clean(r.label), required: r.required }));
+}
+
+async function fillStep(page: Page, modal: Locator, job: Job, answers: ApplyResult["answers"], unknowns: Unknown[]) {
+  const jobInfo = { title: job.title, company: job.company };
+  const ask = async (question: string, fieldType: string, options: string[], required: boolean) => {
+    const r = await resolveAnswer({ question, fieldType, options, job: jobInfo });
+    if (r.answer == null) {
+      if (required) unknowns.push({ question, fieldType, options });
+      return null;
+    }
+    answers.push({ question, answer: r.answer, source: r.source });
+    return r.answer;
+  };
+
+  // Resume upload, only when the step asks for one and none is attached yet.
+  const fileInputs = modal.locator('input[type="file"]');
+  if ((await fileInputs.count()) > 0) {
+    const text = await modal.innerText();
+    const profile = getProfile();
+    if (!/\.pdf|\.docx?/i.test(text) && profile.resumePath && fs.existsSync(profile.resumePath)) {
+      await fileInputs.first().setInputFiles(profile.resumePath).catch(() => {});
+      await pause(1500, 2500);
+    }
+  }
+
+  // Text inputs and textareas.
+  const inputs = modal.locator(
+    'input[type="text"]:visible, input[type="number"]:visible, input[type="tel"]:visible, input[type="email"]:visible, input:not([type]):visible, textarea:visible',
+  );
+  for (let i = 0; i < (await inputs.count()); i++) {
+    const el = inputs.nth(i);
+    if ((await el.inputValue().catch(() => "x")).trim()) continue; // already filled (LinkedIn pre-fills a lot)
+    const { label, required } = await labelOf(el);
+    if (!label) continue;
+    const tag = await el.evaluate((n) => n.tagName.toLowerCase());
+    const type = tag === "textarea" ? "textarea" : ((await el.getAttribute("type")) ?? "text");
+    const value = await ask(label, type, [], required);
+    if (value == null) continue;
+    await el.click();
+    await el.pressSequentially(value, { delay: rand(25, 70) });
+    // Typeahead fields (city, school...) need a suggestion picked.
+    const suggestion = page.locator('[role="listbox"] [role="option"]').first();
+    if (await suggestion.isVisible({ timeout: 1200 }).catch(() => false)) {
+      await suggestion.click().catch(() => {});
+    }
+    await pause(300, 700);
+  }
+
+  // Dropdowns.
+  const selects = modal.locator("select:visible");
+  for (let i = 0; i < (await selects.count()); i++) {
+    const el = selects.nth(i);
+    const { label, required } = await labelOf(el);
+    const opts = await el.locator("option").evaluateAll((os) =>
+      os.map((o) => ({ text: (o as HTMLOptionElement).text.trim(), value: (o as HTMLOptionElement).value, selected: (o as HTMLOptionElement).selected })),
+    );
+    const real = opts.filter((o) => o.value && !/^select an option$/i.test(o.text));
+    const current = opts.find((o) => o.selected);
+    if (current && current.value && !/^select an option$/i.test(current.text)) continue;
+    const value = await ask(label, "select", real.map((o) => o.text), required);
+    if (value == null) continue;
+    await el.selectOption({ label: value }).catch(() => {});
+    await pause(300, 700);
+  }
+
+  // Radio groups (yes/no questions) and checkbox groups.
+  const fieldsets = modal.locator("fieldset:visible");
+  for (let i = 0; i < (await fieldsets.count()); i++) {
+    const fs_ = fieldsets.nth(i);
+    const kind = (await fs_.locator('input[type="radio"]').count()) ? "radio" : (await fs_.locator('input[type="checkbox"]').count()) ? "checkbox" : null;
+    if (!kind) continue;
+    if ((await fs_.locator("input:checked").count()) > 0) continue;
+    const info = await fs_.evaluate((n) => {
+      const legend = (n.querySelector("legend") as HTMLElement | null)?.innerText ?? "";
+      const options = [...n.querySelectorAll("label")].map((l) => (l as HTMLElement).innerText.trim()).filter(Boolean);
+      const required = /\*/.test(legend) || !!n.querySelector("[required], [aria-required='true']");
+      return { legend, options, required };
+    });
+    const question = clean(info.legend);
+    if (!question) continue;
+    // A lone consent checkbox ("I agree to the terms...").
+    if (kind === "checkbox" && info.options.length === 1 && /agree|consent|acknowledge|terms|privacy/i.test(info.options[0] + question)) {
+      await fs_.locator("label").first().click();
+      answers.push({ question, answer: "checked", source: "consent" });
+      continue;
+    }
+    const value = await ask(question, kind, info.options, info.required || kind === "radio");
+    if (value == null) continue;
+    await fs_.locator("label", { hasText: value }).first().click().catch(() => {});
+    await pause(300, 700);
+  }
+}
+
+async function closeModal(page: Page) {
+  await page.locator('button[aria-label="Dismiss"]').first().click({ timeout: 3000 }).catch(() => {});
+  await pause(600, 1000);
+  await page.getByRole("button", { name: /discard/i }).first().click({ timeout: 3000 }).catch(() => {});
+  await pause(400, 800);
+}
+
+const errorsIn = (modal: Locator) =>
+  modal.locator(".artdeco-inline-feedback--error:visible, [data-test-form-element-error-messages]:visible").allInnerTexts();
+
+export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
+  const answers: ApplyResult["answers"] = [];
+  await page.goto(`https://www.linkedin.com/jobs/view/${job.external_id}/`, { waitUntil: "domcontentloaded" });
+  await pause(2000, 3500);
+  if (!(await ensureLoggedIn(page))) return { status: "failed", reason: "Not logged in", answers };
+
+  const body = await page.locator("main").innerText().catch(() => "");
+  if (/no longer accepting applications/i.test(body)) return { status: "skipped", reason: "No longer accepting applications", answers };
+  if (/Applied\s+\d+\s+\w+\s+ago|Application submitted/i.test(body)) return { status: "skipped", reason: "Already applied", answers };
+
+  const button = page.locator("main").getByRole("button", { name: /easy apply/i }).first();
+  if (!(await button.isVisible({ timeout: 5000 }).catch(() => false))) return { status: "skipped", reason: "No Easy Apply button", answers };
+  await button.click();
+  await pause(1500, 2500);
+
+  if (/reached the (daily )?(easy apply )?(application )?limit|limit daily submissions/i.test(await page.locator("body").innerText())) {
+    return { status: "limit_reached", reason: "LinkedIn daily Easy Apply limit reached", answers };
+  }
+
+  const modal = page.locator('div[role="dialog"]').filter({ hasText: /apply/i }).first();
+  await modal.waitFor({ timeout: 10000 });
+
+  let stuckCount = 0;
+  let lastProgress = "";
+  for (let step = 0; step < 15; step++) {
+    const unknowns: Unknown[] = [];
+    await fillStep(page, modal, job, answers, unknowns);
+
+    if (unknowns.length) {
+      const shot = await screenshot(page, `q-${job.id}`);
+      for (const u of unknowns) {
+        run(
+          "INSERT INTO action_items(job_id, kind, question, field_type, options_json, screenshot) VALUES(?, 'question', ?, ?, ?, ?)",
+          job.id, u.question, u.fieldType, JSON.stringify(u.options), shot,
+        );
+      }
+      await closeModal(page);
+      return { status: "action_needed", reason: `${unknowns.length} question(s) need your answer`, answers, screenshot: shot };
+    }
+
+    // Don't follow the company automatically.
+    const follow = modal.locator('input[type="checkbox"]#follow-company-checkbox');
+    if (await follow.isChecked().catch(() => false)) await modal.locator('label[for="follow-company-checkbox"]').click().catch(() => {});
+
+    const submit = modal.getByRole("button", { name: /submit application/i });
+    const review = modal.getByRole("button", { name: /^review/i });
+    const next = modal.getByRole("button", { name: /continue to next step|^next$/i });
+
+    if (await submit.isVisible().catch(() => false)) {
+      await pause(800, 1600);
+      await submit.click();
+      await pause(2500, 4000);
+      const done = await page
+        .getByText(/application was sent|your application was sent|application submitted/i)
+        .first()
+        .isVisible({ timeout: 8000 })
+        .catch(() => false);
+      const shot = await screenshot(page, `applied-${job.id}`);
+      await page.getByRole("button", { name: /dismiss|done/i }).first().click({ timeout: 3000 }).catch(() => {});
+      return done
+        ? { status: "applied", answers, screenshot: shot }
+        : { status: "failed", reason: "Submitted but no confirmation seen", answers, screenshot: shot };
+    }
+    if (await review.isVisible().catch(() => false)) await review.click();
+    else if (await next.isVisible().catch(() => false)) await next.click();
+    else {
+      const shot = await screenshot(page, `nobtn-${job.id}`);
+      await closeModal(page);
+      return { status: "failed", reason: "Could not find Next/Review/Submit button", answers, screenshot: shot };
+    }
+    await pause(1200, 2200);
+
+    // Did the step advance? If validation errors remain, hand the questions to a human.
+    const errs = await errorsIn(modal);
+    const progress = (await modal.locator('[role="progressbar"], progress').first().getAttribute("aria-valuenow").catch(() => null)) ?? String(step);
+    if (errs.length && progress === lastProgress) stuckCount++;
+    else stuckCount = 0;
+    lastProgress = progress;
+    if (stuckCount >= 1 && errs.length) {
+      const shot = await screenshot(page, `err-${job.id}`);
+      const labels = await modal
+        .locator(".artdeco-inline-feedback--error:visible")
+        .evaluateAll((els) =>
+          els.map((e) => {
+            const g = e.closest("[data-test-form-element], .fb-dash-form-element, fieldset");
+            return ((g?.querySelector("label, legend") as HTMLElement | null)?.innerText ?? "").split("\n")[0].replace(/\*$/, "").trim();
+          }),
+        );
+      for (const [i, q] of labels.entries()) {
+        run(
+          "INSERT INTO action_items(job_id, kind, question, field_type, note, screenshot) VALUES(?, 'question', ?, 'text', ?, ?)",
+          job.id, q || "Unlabelled field", `The form rejected the answer: ${errs[i] ?? errs[0]}`, shot,
+        );
+      }
+      await closeModal(page);
+      logEvent(`Validation errors: ${errs.join(" | ")}`, job.id, "warn");
+      return { status: "action_needed", reason: "Form rejected an answer", answers, screenshot: shot };
+    }
+  }
+  await closeModal(page);
+  return { status: "failed", reason: "Too many steps", answers };
+}

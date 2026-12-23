@@ -1,0 +1,166 @@
+"use server";
+import fs from "node:fs";
+import path from "node:path";
+import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import Anthropic from "@anthropic-ai/sdk";
+import { DATA_DIR, all, get, run } from "./db";
+import { getProfile, getSettings, saveProfile, saveSettings, type Platform, type Search } from "./config";
+import { saveAnswer } from "./answers";
+
+const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
+const num = (f: FormData, k: string, d = 0) => (Number.isFinite(Number(f.get(k))) && f.get(k) !== "" ? Number(f.get(k)) : d);
+const list = (f: FormData, k: string) => str(f, k).split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+
+// ---------- Worker control ----------
+
+export async function setPaused(paused: boolean) {
+  saveSettings({ paused });
+  revalidatePath("/");
+}
+
+// ---------- Action needed ----------
+
+/** Re-queue a job once none of its questions are open any more. */
+function requeueIfClear(jobId: number | null) {
+  if (!jobId) return;
+  const open = get<{ n: number }>("SELECT COUNT(*) n FROM action_items WHERE job_id = ? AND status = 'open'", jobId)?.n ?? 0;
+  if (open === 0) run("UPDATE jobs SET status = 'queued', reason = 'Answers added; retrying', updated_at = datetime('now') WHERE id = ? AND status = 'action_needed'", jobId);
+}
+
+export async function answerAction(form: FormData) {
+  const id = num(form, "id");
+  const item = get<{ id: number; job_id: number | null; question: string; kind: string }>("SELECT * FROM action_items WHERE id = ?", id);
+  if (!item) return;
+  const answer = str(form, "answer");
+  if (item.kind === "question") {
+    if (!answer) return;
+    saveAnswer(item.question, answer);
+    // The same question may be open for other jobs: answer them all.
+    run("UPDATE action_items SET status = 'resolved', answer = ? WHERE status = 'open' AND kind = 'question' AND lower(question) = lower(?)", answer, item.question);
+    const jobs = all<{ job_id: number }>("SELECT DISTINCT job_id FROM action_items WHERE lower(question) = lower(?) AND job_id IS NOT NULL", item.question);
+    jobs.forEach((j) => requeueIfClear(j.job_id));
+  } else {
+    run("UPDATE action_items SET status = 'resolved', answer = ? WHERE id = ?", answer || "done", id);
+    requeueIfClear(item.job_id);
+  }
+  revalidatePath("/actions-needed");
+}
+
+export async function skipAction(form: FormData) {
+  const id = num(form, "id");
+  const item = get<{ job_id: number | null }>("SELECT job_id FROM action_items WHERE id = ?", id);
+  run("UPDATE action_items SET status = 'dismissed' WHERE id = ?", id);
+  if (item?.job_id && str(form, "skipJob")) {
+    run("UPDATE action_items SET status = 'dismissed' WHERE job_id = ? AND status = 'open'", item.job_id);
+    run("UPDATE jobs SET status = 'skipped', reason = 'Skipped by you' WHERE id = ?", item.job_id);
+  }
+  revalidatePath("/actions-needed");
+}
+
+// ---------- Answer bank ----------
+
+export async function upsertAnswer(form: FormData) {
+  const q = str(form, "question"), a = str(form, "answer");
+  const id = num(form, "id");
+  if (!q || !a) return;
+  if (id) run("DELETE FROM answers WHERE id = ?", id);
+  saveAnswer(q, a);
+  revalidatePath("/answers");
+}
+
+export async function deleteAnswer(form: FormData) {
+  run("DELETE FROM answers WHERE id = ?", num(form, "id"));
+  revalidatePath("/answers");
+}
+
+// ---------- Jobs ----------
+
+export async function setJobStatus(form: FormData) {
+  const id = num(form, "id");
+  const status = str(form, "status");
+  if (!["queued", "skipped", "rejected", "interview", "applied"].includes(status)) return;
+  run("UPDATE jobs SET status = ?, reason = ?, updated_at = datetime('now') WHERE id = ?", status, "Set by you", id);
+  revalidatePath(`/jobs/${id}`);
+  revalidatePath("/jobs");
+}
+
+// ---------- Settings ----------
+
+export async function updateSettings(form: FormData) {
+  const searches: Search[] = str(form, "searches")
+    .split("\n")
+    .map((l) => l.split("|").map((x) => x.trim()))
+    .filter((p) => p[0])
+    .map(([keywords, location = "", remote = ""]) => ({ keywords, location, remoteOnly: /^(remote|yes|true)$/i.test(remote) }));
+  const split = {} as Record<Platform, number>;
+  for (const p of ["linkedin", "indeed", "hirist", "wellfound"] as Platform[]) split[p] = num(form, `split_${p}`);
+  const cur = getSettings();
+  saveSettings({
+    dailyTarget: Math.max(1, num(form, "dailyTarget", cur.dailyTarget)),
+    platformSplit: split,
+    minScore: num(form, "minScore", cur.minScore),
+    earlyApply: { enabled: form.get("earlyEnabled") === "on", maxPostedHours: num(form, "maxPostedHours", 72), maxApplicants: num(form, "maxApplicants", 100) },
+    easyApplyOnly: form.get("easyApplyOnly") === "on",
+    searches,
+    excludeCompanies: list(form, "excludeCompanies"),
+    excludeTitleKeywords: list(form, "excludeTitleKeywords"),
+    workHours: { start: num(form, "workStart", 9), end: num(form, "workEnd", 22) },
+    delaySeconds: { min: num(form, "delayMin", 40), max: Math.max(num(form, "delayMin", 40) + 1, num(form, "delayMax", 110)) },
+    headless: form.get("headless") === "on",
+    scoringModel: str(form, "scoringModel") || cur.scoringModel,
+    answerModel: str(form, "answerModel") || cur.answerModel,
+  });
+  revalidatePath("/settings");
+  redirect("/settings?saved=1");
+}
+
+// ---------- Profile ----------
+
+async function pdfToText(file: string): Promise<string> {
+  const client = new Anthropic();
+  const res = await client.messages.create({
+    model: getSettings().scoringModel,
+    max_tokens: 8000,
+    messages: [{
+      role: "user",
+      content: [
+        { type: "document", source: { type: "base64", media_type: "application/pdf", data: fs.readFileSync(file).toString("base64") } },
+        { type: "text", text: "Transcribe this resume as plain text. Keep every fact (dates, companies, titles, skills, numbers). No commentary." },
+      ],
+    }],
+  });
+  return res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("").trim();
+}
+
+export async function updateProfile(form: FormData) {
+  const keys = ["firstName", "lastName", "email", "phone", "phoneCountryCode", "city", "country", "linkedinUrl", "githubUrl", "portfolioUrl",
+    "currentTitle", "currentCompany", "currentCtc", "expectedCtc", "workAuthorization", "highestEducation", "facts", "resumeText"] as const;
+  const p: Record<string, unknown> = {};
+  for (const k of keys) p[k] = str(form, k);
+  p.totalExperienceYears = num(form, "totalExperienceYears");
+  p.noticePeriodDays = num(form, "noticePeriodDays");
+  p.willingToRelocate = form.get("willingToRelocate") === "on";
+  p.needsSponsorship = form.get("needsSponsorship") === "on";
+
+  const file = form.get("resume");
+  let note = "";
+  if (file instanceof File && file.size > 0) {
+    const ext = path.extname(file.name).toLowerCase() || ".pdf";
+    const dest = path.join(DATA_DIR, `resume${ext}`);
+    fs.writeFileSync(dest, Buffer.from(await file.arrayBuffer()));
+    p.resumePath = dest;
+    if (!String(p.resumeText) && ext === ".pdf") {
+      try {
+        p.resumeText = await pdfToText(dest);
+      } catch (e) {
+        note = `&err=${encodeURIComponent("Resume saved, but reading its text failed: " + (e as Error).message.slice(0, 150))}`;
+      }
+    }
+  } else {
+    p.resumePath = getProfile().resumePath;
+  }
+  saveProfile(p);
+  revalidatePath("/profile");
+  redirect(`/profile?saved=1${note}`);
+}
