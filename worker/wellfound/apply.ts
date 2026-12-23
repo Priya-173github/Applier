@@ -22,6 +22,21 @@ async function findForm(page: Page): Promise<Locator> {
   return page.locator("main").first();
 }
 
+/** Wellfound's "Record my video intro" offer (shown after applying): close it, never record. */
+async function closeVideoOffer(page: Page): Promise<boolean> {
+  const offer = page.locator('[role="dialog"]:visible, dialog[open], [aria-modal="true"]:visible').filter({ hasText: /video intro/i }).last();
+  if (!(await offer.isVisible().catch(() => false))) return false;
+  const later = offer.getByRole("button", { name: /^(maybe later|not now|skip|no thanks)$/i }).or(offer.getByText(/^maybe later$/i)).first();
+  if (await later.isVisible().catch(() => false)) await later.click().catch(() => {});
+  else {
+    const close = offer.getByRole("button", { name: /^(close|dismiss|×|x)$/i }).first();
+    if (await close.isVisible().catch(() => false)) await close.click().catch(() => {});
+    else await page.keyboard.press("Escape").catch(() => {});
+  }
+  await pause(400, 800);
+  return true;
+}
+
 export async function applyWellfound(page: Page, job: WfJob): Promise<ApplyResult> {
   const answers: ApplyResult["answers"] = [];
   const j = await readWellfoundJob(page, job.url);
@@ -100,13 +115,13 @@ export async function applyWellfound(page: Page, job: WfJob): Promise<ApplyResul
     await pause(400, 600);
     done =
       (await page.getByText(SENT).first().isVisible().catch(() => false)) ||
+      // The video-intro offer only appears once the application went through.
+      (await page.getByText(/add a .{0,20}video intro|record my video intro/i).first().isVisible().catch(() => false)) ||
       (await page.getByRole("button", { name: /^applied$/i }).first().isVisible().catch(() => false));
   }
   const shot = await screenshot(page, `${done ? "wf-applied" : "wf-unsure"}-${job.id}`);
-  if (done) {
-    // Wellfound offers a video intro afterwards: decline it. Never touch "Undo" (it would cancel the application).
-    await page.getByRole("button", { name: /^maybe later$|^not now$|^skip$/i }).or(page.getByText(/^maybe later$/i)).first().click({ timeout: 3000 }).catch(() => {});
-  }
+  // Close the video-intro offer and move on. Never touch "Undo" (it would cancel the application).
+  if (done) await closeVideoOffer(page);
   if (!done) {
     const errs = await form.getByText(/required|please (enter|select)|invalid/i).allInnerTexts().catch(() => [] as string[]);
     logEvent(`Wellfound: no confirmation after submit${errs.length ? ` (${errs.slice(0, 2).join(" | ")})` : ""}; saved page copy ${await saveHtml(page, `wf-unsure-${job.id}`)}`, job.id, "warn");
