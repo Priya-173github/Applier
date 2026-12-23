@@ -1,6 +1,7 @@
 /** Verifies the AI key works: lists Gemini models (if Gemini) and scores one sample job.  npm run check-llm */
 import fs from "node:fs";
 if (fs.existsSync(".env.local")) process.loadEnvFile(".env.local");
+else if (fs.existsSync(".env")) process.loadEnvFile(".env");
 const { provider, modelFor, scoreJob } = await import("../lib/llm");
 const { getProfile, getSettings } = await import("../lib/config");
 
