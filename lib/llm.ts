@@ -61,16 +61,24 @@ const GEMINI_FALLBACKS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3
 const exhausted = new Map<string, string>();
 const today = () => new Date().toLocaleDateString("en-CA");
 
-async function geminiOnce(model: string, body: Record<string, unknown>, key: string): Promise<string> {
+/** Models that were just overloaded or slow: tried last for the next 10 minutes. */
+const slowUntil = new Map<string, number>();
+const PER_REQUEST_MS = 25_000;
+const TOTAL_MS = 60_000;
+
+async function geminiOnce(model: string, body: Record<string, unknown>, key: string, deadline: number): Promise<string> {
   for (let attempt = 0; ; attempt++) {
+    const budget = Math.min(PER_REQUEST_MS, deadline - Date.now());
+    if (budget < 2000) throw new Error(`Gemini unreachable (${model}): out of time`);
     let res: Response;
     try {
       res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
-        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(90_000) },
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(budget) },
       );
     } catch (e) {
-      if (attempt < 2) { await new Promise((r) => setTimeout(r, 2000 * 2 ** attempt)); continue; }
+      // Timeout or network error: don't wait on this model, try the next one.
+      slowUntil.set(model, Date.now() + 10 * 60_000);
       throw new Error(`Gemini unreachable (${model}): ${(e as Error).message}`);
     }
     if (res.status === 429) {
@@ -79,11 +87,9 @@ async function geminiOnce(model: string, body: Record<string, unknown>, key: str
         exhausted.set(model, today()); // daily quota used up: don't wait, move on
         throw new Error(`Gemini 429 (${model}): daily quota used up`);
       }
+      if (attempt < 1) { await new Promise((r) => setTimeout(r, 2000)); continue; } // brief per-minute rate limit
     }
-    if ((res.status === 429 || res.status >= 500) && attempt < 2) {
-      await new Promise((r) => setTimeout(r, 3000 * 2 ** attempt)); // rate limit / overload: back off
-      continue;
-    }
+    if (res.status >= 500) slowUntil.set(model, Date.now() + 10 * 60_000); // overloaded: next model now
     const json = (await res.json().catch(() => ({}))) as any;
     if (!res.ok) throw new Error(`Gemini ${res.status} (${model}): ${json?.error?.message ?? res.statusText}`);
     const text = (json?.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? "").join("");
@@ -95,12 +101,17 @@ async function geminiOnce(model: string, body: Record<string, unknown>, key: str
 async function geminiGenerate(model: string, body: Record<string, unknown>): Promise<string> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("GEMINI_API_KEY is not set in .env");
-  const chain = [model, ...GEMINI_FALLBACKS.filter((m) => m !== model)].filter((m) => exhausted.get(m) !== today());
-  if (!chain.length) throw new Error("Gemini: every model's free daily quota is used up. It resets tomorrow, or enable billing on your Gemini key.");
+  const now = Date.now();
+  const usable = [model, ...GEMINI_FALLBACKS.filter((m) => m !== model)].filter((m) => exhausted.get(m) !== today());
+  if (!usable.length) throw new Error("Gemini: every model's free daily quota is used up. It resets tomorrow, or enable billing on your Gemini key.");
+  // Recently slow/overloaded models go to the back of the line.
+  const chain = [...usable.filter((m) => (slowUntil.get(m) ?? 0) <= now), ...usable.filter((m) => (slowUntil.get(m) ?? 0) > now)];
+  const deadline = now + TOTAL_MS;
   let lastErr: Error | null = null;
   for (const m of chain) {
+    if (Date.now() > deadline - 2000) break;
     try {
-      return await geminiOnce(m, body, key);
+      return await geminiOnce(m, body, key, deadline);
     } catch (e) {
       lastErr = e as Error;
       // Only move to another model when this one is busy/unreachable; real errors (bad request, bad key) surface now.
@@ -108,7 +119,7 @@ async function geminiGenerate(model: string, body: Record<string, unknown>): Pro
       console.warn(`${lastErr.message.slice(0, 120)} -> trying next model`);
     }
   }
-  throw lastErr!;
+  throw lastErr ?? new Error("Gemini: no answer within 60 s");
 }
 
 async function geminiJson(opts: { model: string; system: string; user: string; schema: z.ZodType }): Promise<string> {
