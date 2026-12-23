@@ -150,49 +150,54 @@ async function tick(platform: Platform): Promise<number> {
   }
 
   const page = await tabFor(platform, s);
+  const BATCH = 10;
+
+  // 1. Read the next 10 new jobs (eligible or not), then score them.
   await scorePending(s, platform);
-  let job = nextJob(platform);
-  if (!job) {
-    status("discovering", "searching for new jobs");
-    // Small batches: find a few jobs, apply, then find more (the first application starts sooner).
-    const want = Math.min(8, Math.max(3, (target - done) * 2));
-    const added = platform === "wellfound" ? await discoverWellfound(page, s, want) : await discoverLinkedIn(page, s, want);
-    logEvent(`${name}: discovery found ${added} new job(s)`);
+  let applied = 0;
+  if (!nextJob(platform)) {
+    status("discovering", `reading the next ${BATCH} jobs`);
+    const { added, checked } = platform === "wellfound" ? await discoverWellfound(page, s, BATCH) : await discoverLinkedIn(page, s, BATCH);
+    logEvent(`${name}: read ${checked} new job(s), ${added} passed the filters`);
     await scorePending(s, platform);
-    job = nextJob(platform);
-    if (!job) {
+    if (!checked) {
+      // Nothing new left to read: rest this platform; the other one keeps going.
       const mins = s.fastMode ? 2 : 20;
-      status("idle", `no new matching jobs; searching again in ${mins} min`);
+      kvSet(`rest:${platform}`, Date.now() + mins * 60_000);
+      status("idle", `no new jobs to read; checking again in ${mins} min`);
       return mins * 60_000;
     }
   }
 
-  status("applying", `${job.title} @ ${job.company} (${done}/${target} today)`);
-  run("UPDATE jobs SET status = 'applying', attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?", job.id);
-  let result;
-  try {
-    result = platform === "wellfound" ? await applyWellfound(page, job) : await easyApply(page, job);
-  } catch (e) {
-    result = { status: "failed" as const, reason: (e as Error).message.split("\n")[0], answers: [] };
+  // 2. Apply to every eligible job from this batch (and any left in the queue), up to 10 per turn.
+  for (let job = nextJob(platform); job && applied < BATCH; job = nextJob(platform)) {
+    const done = appliedToday(platform);
+    if (done >= target || kvGet(`limit:${platform}`, "") === today() || getSettings().paused) break;
+    status("applying", `${job.title} @ ${job.company} (${done}/${target} today)`);
+    run("UPDATE jobs SET status = 'applying', attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?", job.id);
+    let result;
+    try {
+      result = platform === "wellfound" ? await applyWellfound(page, job) : await easyApply(page, job);
+    } catch (e) {
+      result = { status: "failed" as const, reason: (e as Error).message.split("\n")[0], answers: [] };
+    }
+    if (result.status === "limit_reached") {
+      kvSet(`limit:${platform}`, today());
+      run("UPDATE jobs SET status = 'queued' WHERE id = ?", job.id);
+      logEvent(result.reason!, job.id, "warn");
+      break;
+    }
+    run(
+      `UPDATE jobs SET status = ?, reason = ?, answers_json = ?, screenshot = COALESCE(?, screenshot),
+         applied_at = CASE WHEN ? = 'applied' THEN datetime('now') ELSE applied_at END, updated_at = datetime('now') WHERE id = ?`,
+      result.status, result.reason ?? null, JSON.stringify(result.answers), result.screenshot ?? null, result.status, job.id,
+    );
+    logEvent(`${name} ${result.status.toUpperCase()}: ${job.title} @ ${job.company}${result.reason ? ` - ${result.reason}` : ""}`, job.id,
+      result.status === "failed" ? "warn" : "info");
+    if (result.status === "applied") applied++;
+    await sleep(rand(s.delaySeconds.min, s.delaySeconds.max) * 1000);
   }
-
-  if (result.status === "limit_reached") {
-    kvSet(`limit:${platform}`, today());
-    run("UPDATE jobs SET status = 'queued' WHERE id = ?", job.id);
-    logEvent(result.reason!, job.id, "warn");
-    return 1000;
-  }
-  run(
-    `UPDATE jobs SET status = ?, reason = ?, answers_json = ?, screenshot = COALESCE(?, screenshot),
-       applied_at = CASE WHEN ? = 'applied' THEN datetime('now') ELSE applied_at END, updated_at = datetime('now') WHERE id = ?`,
-    result.status, result.reason ?? null, JSON.stringify(result.answers), result.screenshot ?? null, result.status, job.id,
-  );
-  logEvent(`${name} ${result.status.toUpperCase()}: ${job.title} @ ${job.company}${result.reason ? ` - ${result.reason}` : ""}`, job.id,
-    result.status === "failed" ? "warn" : "info");
-
-  const wait = rand(s.delaySeconds.min, s.delaySeconds.max) * 1000;
-  status("sleeping", `pausing ${Math.round(wait / 1000)}s before the next application`);
-  return wait;
+  return 0; // turn finished: hand over to the next platform
 }
 
 process.on("SIGINT", async () => {
@@ -203,38 +208,41 @@ process.on("SIGINT", async () => {
 
 // Jobs left mid-application by a crash go back in the queue.
 run("UPDATE jobs SET status = 'queued' WHERE status = 'applying'");
-/** One loop per platform; they run at the same time, each in its own tab. */
-async function loop(platform: Platform) {
-  for (;;) {
-    let wait = 30_000;
-    try {
-      wait = await tick(platform);
-    } catch (e) {
-      const msg = (e as Error).message;
-      if (/profile is already in use|Opening in existing browser session/i.test(msg)) {
-        // Another worker (or `npm run login`) already has the agent's Chrome open.
-        const tip = "Another worker or login window is already using the agent's Chrome. Run ONE worker: `npm run worker` does LinkedIn and Wellfound together.";
-        logEvent(tip, null, "error");
-        setWorkerStatus("blocked", tip);
-        console.error(`\n${tip}\n`);
-        process.exit(1);
-      }
-      logEvent(`${platform} worker error: ${msg}`, null, "error");
-      setWorkerStatus("blocked", `${platform}: ${msg.slice(0, 200)}`);
-      if (/Target page, context or browser has been closed/i.test(msg)) tabs.delete(platform);
-      wait = 60_000;
+/** Runs one turn for a platform; returns how long that platform wants to wait (0 = ready again). */
+async function turn(platform: Platform): Promise<number> {
+  if (kvGet(`rest:${platform}`, 0) > Date.now()) return kvGet(`rest:${platform}`, 0) - Date.now();
+  try {
+    return await tick(platform);
+  } catch (e) {
+    const msg = (e as Error).message;
+    if (/profile is already in use|Opening in existing browser session/i.test(msg)) {
+      // Another worker (or `npm run login`) already has the agent's Chrome open.
+      const tip = "Another worker or login window is already using the agent's Chrome. Run ONE worker: `npm run worker` does LinkedIn and Wellfound together.";
+      logEvent(tip, null, "error");
+      setWorkerStatus("blocked", tip);
+      console.error(`\n${tip}\n`);
+      process.exit(1);
     }
-    // Wake early if settings change (e.g. un-paused from the phone).
-    const before = JSON.stringify(getSettings());
-    for (let t = 0; t < wait; t += 5000) {
-      await sleep(Math.min(5000, wait - t));
-      if (JSON.stringify(getSettings()) !== before) break;
-    }
+    logEvent(`${platform} worker error: ${msg}`, null, "error");
+    setWorkerStatus("blocked", `${platform}: ${msg.slice(0, 200)}`);
+    if (/Target page, context or browser has been closed/i.test(msg)) tabs.delete(platform);
+    return 60_000;
   }
 }
 
-// `npm run worker -- linkedin` runs one platform only; no argument runs all of them in parallel.
+// `npm run worker -- linkedin` runs one platform only; no argument takes turns between all of them:
+// read 10 new jobs on one site and apply to the eligible ones, then switch to the next site.
 const only = process.argv.slice(2).filter((a): a is Platform => (BUILT as string[]).includes(a));
 const platforms = only.length ? only : BUILT;
-logEvent(`Worker started (${platforms.join(" + ")})`);
-await Promise.all(platforms.map((p, i) => sleep(i * 3000).then(() => loop(p))));
+logEvent(`Worker started (${platforms.join(" + ")}, taking turns)`);
+for (;;) {
+  let wait = Infinity;
+  for (const p of platforms) wait = Math.min(wait, await turn(p));
+  if (wait <= 0) continue;
+  // Nothing to do anywhere right now. Wake early if settings change (e.g. un-paused from the phone).
+  const before = JSON.stringify(getSettings());
+  for (let t = 0; t < wait; t += 5000) {
+    await sleep(Math.min(5000, wait - t));
+    if (JSON.stringify(getSettings()) !== before) break;
+  }
+}

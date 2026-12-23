@@ -188,8 +188,10 @@ export async function readJob(page: Page, id: string) {
  * Runs the saved searches and stores new jobs. Returns how many new jobs were added.
  * Stops once `want` new jobs are found.
  */
-export async function discoverLinkedIn(page: Page, settings: Settings, want: number): Promise<number> {
-  if (!(await ensureLoggedIn(page))) return 0;
+export async function discoverLinkedIn(page: Page, settings: Settings, want: number): Promise<{ added: number; checked: number }> {
+  // `want` = how many new jobs to read this turn (eligible or not).
+  let checked = 0;
+  if (!(await ensureLoggedIn(page))) return { added: 0, checked: 0 };
   let added = 0;
   const excludedCompanies = settings.excludeCompanies.map((c) => c.toLowerCase());
   const excludedWords = settings.excludeTitleKeywords.map((w) => w.toLowerCase());
@@ -205,15 +207,15 @@ export async function discoverLinkedIn(page: Page, settings: Settings, want: num
   }
   const ordered = [...sources.slice(first), ...sources.slice(0, first)];
   for (const [n, src] of ordered.entries()) {
-    if (added >= want) return added;
+    if (checked >= want) return { added, checked };
     const emptyKey = `linkedin:empty:${src.label}`;
     if (kvGet<string>(emptyKey, "") === today) continue; // LinkedIn already said "no jobs" here today
-    for (let start = n === 0 ? firstStart : 0; start < 100 && added < want; start += 25) {
+    for (let start = n === 0 ? firstStart : 0; start < 100 && checked < want; start += 25) {
       kvSet("linkedin:cursor", { date: today, label: src.label, start });
       const data = watchJobData(page);
       await page.goto(src.url(start), { waitUntil: "domcontentloaded" });
       await pause(3000, 4500);
-      if (!(await ensureLoggedIn(page))) { data.stop(); return added; }
+      if (!(await ensureLoggedIn(page))) { data.stop(); return { added, checked }; }
       const domIds = await collectIds(page);
       await pause(800, 1200);
       data.stop();
@@ -238,9 +240,10 @@ export async function discoverLinkedIn(page: Page, settings: Settings, want: num
       }
       let freshOnPage = 0;
       for (const id of ids) {
-        if (added >= want) break;
+        if (checked >= want) break;
         if (get("SELECT 1 FROM jobs WHERE platform = 'linkedin' AND external_id = ?", id)) continue;
         freshOnPage++;
+        checked++;
         try {
           const j = await readJob(page, id);
           const postedHours = parsePostedHours(j.topCard);
@@ -271,6 +274,6 @@ export async function discoverLinkedIn(page: Page, settings: Settings, want: num
       if (!freshOnPage && start > 0) break; // nothing new deeper in this search
     }
   }
-  if (added < want) kvSet("linkedin:cursor", null); // went through every search: start over next round
-  return added;
+  if (checked < want) kvSet("linkedin:cursor", null); // went through every search: start over next round
+  return { added, checked };
 }

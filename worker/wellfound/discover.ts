@@ -134,19 +134,21 @@ export async function readWellfoundJob(page: Page, url: string) {
 }
 
 /** Finds new Wellfound jobs, applies your filters, stores them. Returns how many were added. */
-export async function discoverWellfound(page: Page, settings: Settings, want: number): Promise<number> {
+export async function discoverWellfound(page: Page, settings: Settings, want: number): Promise<{ added: number; checked: number }> {
+  // `want` = how many new jobs to read this turn (eligible or not).
+  let checked = 0;
   const today = new Date().toLocaleDateString("en-CA");
   const f = settings.wellfound;
   const exCompanies = settings.excludeCompanies.map((c) => c.toLowerCase());
   let added = 0;
 
   for (const src of sources(settings)) {
-    if (added >= want) break;
+    if (checked >= want) break;
     const emptyKey = `wellfound:empty:${src.label}`;
     if (kvGet<string>(emptyKey, "") === today) continue;
     await page.goto(src.url, { waitUntil: "domcontentloaded" }).catch(() => {});
     await pause(2000, 3000);
-    if (!(await wellfoundReady(page))) return added;
+    if (!(await wellfoundReady(page))) return { added, checked };
     const jobs = await collectJobs(page);
     logEvent(`${src.label}: ${jobs.size} jobs`);
     if (!jobs.size) {
@@ -157,12 +159,13 @@ export async function discoverWellfound(page: Page, settings: Settings, want: nu
     }
     let fresh = 0;
     for (const [id, url] of jobs) {
-      if (added >= want) break;
+      if (checked >= want) break;
       if (get("SELECT 1 FROM jobs WHERE platform = 'wellfound' AND external_id = ?", id)) continue;
       fresh++;
+        checked++;
       try {
         const j = await readWellfoundJob(page, url);
-        if (!(await wellfoundReady(page))) return added;
+        if (!(await wellfoundReady(page))) return { added, checked };
         const salaryTop = maxSalaryInr(j.description.slice(0, 3000));
         const size = companySizeMin(j.description);
         const years = requiredYears(j.description);
@@ -190,5 +193,5 @@ export async function discoverWellfound(page: Page, settings: Settings, want: nu
     }
     if (!fresh) kvSet(emptyKey, today); // everything here already seen today
   }
-  return added;
+  return { added, checked };
 }
