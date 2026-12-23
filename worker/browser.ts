@@ -9,13 +9,16 @@ const PROFILE_DIR = path.join(DATA_DIR, "chrome-profile");
  * Uses your installed Google Chrome, not a bundled test browser, so it looks like a normal browser.
  */
 export async function openBrowser(headless = false): Promise<BrowserContext> {
-  return chromium.launchPersistentContext(PROFILE_DIR, {
+  const ctx = await chromium.launchPersistentContext(PROFILE_DIR, {
     channel: "chrome",
     headless,
     viewport: null,
     args: ["--start-maximized", "--disable-blink-features=AutomationControlled"],
     ignoreDefaultArgs: ["--enable-automation"],
   });
+  // tsx compiles our in-page functions with a `__name(...)` helper that doesn't exist in the page. Define a no-op.
+  await ctx.addInitScript({ content: "globalThis.__name = globalThis.__name || ((f) => f);" });
+  return ctx;
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

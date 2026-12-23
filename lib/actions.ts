@@ -102,6 +102,7 @@ export async function updateSettings(form: FormData) {
     minScore: num(form, "minScore", cur.minScore),
     earlyApply: { enabled: form.get("earlyEnabled") === "on", maxPostedHours: num(form, "maxPostedHours", 72), maxApplicants: num(form, "maxApplicants", 100) },
     easyApplyOnly: form.get("easyApplyOnly") === "on",
+    generalFeeds: form.get("generalFeeds") === "on",
     searches,
     excludeCompanies: list(form, "excludeCompanies"),
     excludeTitleKeywords: list(form, "excludeTitleKeywords"),

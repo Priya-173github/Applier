@@ -1,43 +1,72 @@
 import type { BrowserContext, Page } from "playwright";
 import { get, logEvent, run } from "../../lib/db";
 import type { Search, Settings } from "../../lib/config";
-import { pause } from "../browser";
+import { pause, screenshot } from "../browser";
 import { ensureLoggedIn } from "./session";
 
-function searchUrl(s: Search, settings: Settings, start: number) {
-  const u = new URL("https://www.linkedin.com/jobs/search/");
-  u.searchParams.set("keywords", s.keywords);
-  if (s.location) u.searchParams.set("location", s.location);
-  if (settings.easyApplyOnly) u.searchParams.set("f_AL", "true");
-  const hours = settings.earlyApply.enabled ? settings.earlyApply.maxPostedHours : 24 * 14;
-  u.searchParams.set("f_TPR", `r${Math.round(hours * 3600)}`);
-  if (s.remoteOnly) u.searchParams.set("f_WT", "2");
-  u.searchParams.set("sortBy", "DD");
-  if (start) u.searchParams.set("start", String(start));
-  return u.toString();
+interface Source {
+  label: string;
+  url: (start: number) => string;
 }
 
+/**
+ * LinkedIn's AI job search (jobs/search-results) ignores the `location` URL parameter and keeps the
+ * last location used, so the location goes into the query text ("Flutter Developer jobs in Pune").
+ */
+function searchSource(s: Search, settings: Settings): Source {
+  const text = [s.keywords, s.location ? `jobs in ${s.location}` : "", s.remoteOnly ? "remote" : ""].filter(Boolean).join(" ");
+  return {
+    label: `search "${s.keywords}"${s.location ? ` (${s.location})` : ""}`,
+    url: (start) => {
+      const u = new URL("https://www.linkedin.com/jobs/search/");
+      u.searchParams.set("keywords", text);
+      if (s.location) u.searchParams.set("location", s.location);
+      if (settings.easyApplyOnly) u.searchParams.set("f_AL", "true");
+      const hours = settings.earlyApply.enabled ? settings.earlyApply.maxPostedHours : 24 * 14;
+      u.searchParams.set("f_TPR", `r${Math.round(hours * 3600)}`);
+      if (s.remoteOnly) u.searchParams.set("f_WT", "2");
+      u.searchParams.set("sortBy", "DD");
+      if (start) u.searchParams.set("start", String(start));
+      return u.toString();
+    },
+  };
+}
+
+/** LinkedIn's own broad feeds: the most general starting point. */
+const GENERAL_FEEDS: Source[] = [
+  { label: "Recommended for you", url: (start) => `https://www.linkedin.com/jobs/collections/recommended/${start ? `?start=${start}` : ""}` },
+  { label: "Easy Apply jobs", url: (start) => `https://www.linkedin.com/jobs/collections/easy-apply/${start ? `?start=${start}` : ""}` },
+];
+
 async function collectIds(page: Page): Promise<string[]> {
-  // Scroll the result list so every card renders.
-  for (let i = 0; i < 8; i++) {
-    await page.evaluate(() => {
-      const cards = document.querySelectorAll("[data-occludable-job-id], [data-job-id]");
-      cards[cards.length - 1]?.scrollIntoView({ block: "end" });
-    });
-    await pause(500, 900);
+  // Scroll every scrollable list (the job list is its own scroll box) and the window, so lazy cards render.
+  for (let i = 0; i < 10; i++) {
+    await page.evaluate(`(() => {
+      document.querySelectorAll('*').forEach((el) => {
+        const st = getComputedStyle(el);
+        if (/(auto|scroll)/.test(st.overflowY) && el.scrollHeight > el.clientHeight + 40) el.scrollTop += 700;
+      });
+      window.scrollBy(0, 700);
+    })()`);
+    await pause(450, 850);
   }
-  return page.evaluate(() => {
-    const ids = new Set<string>();
-    document.querySelectorAll("[data-occludable-job-id], [data-job-id]").forEach((el) => {
-      const id = el.getAttribute("data-occludable-job-id") || el.getAttribute("data-job-id");
-      if (id && /^\d+$/.test(id)) ids.add(id);
+  // Job ids appear in different places depending on LinkedIn's layout: data attributes, links, URNs.
+  return page.evaluate(`(() => {
+    const ids = new Set();
+    const pats = [/\/jobs\/view\/(\d{6,})/, /currentJobId=(\d{6,})/, /jobPosting[:(]+(\d{6,})/, /fsd_jobPosting:(\d{6,})/, /urn:li:job[A-Za-z]*:(\d{6,})/];
+    document.querySelectorAll('[data-occludable-job-id],[data-job-id]').forEach((e) => {
+      const v = e.getAttribute('data-occludable-job-id') || e.getAttribute('data-job-id');
+      if (v && /^\d{6,}$/.test(v)) ids.add(v);
     });
-    document.querySelectorAll('a[href*="/jobs/view/"]').forEach((a) => {
-      const m = (a as HTMLAnchorElement).href.match(/\/jobs\/view\/(\d+)/);
-      if (m) ids.add(m[1]);
+    document.querySelectorAll('a[href], [componentkey], [data-entity-urn], [data-urn]').forEach((e) => {
+      for (const attr of ['href', 'componentkey', 'data-entity-urn', 'data-urn']) {
+        const v = e.getAttribute(attr);
+        if (!v) continue;
+        for (const p of pats) { const m = v.match(p); if (m) ids.add(m[1]); }
+      }
     });
     return [...ids];
-  });
+  })()`) as Promise<string[]>;
 }
 
 export function parsePostedHours(text: string): number | null {
@@ -100,13 +129,18 @@ export async function discoverLinkedIn(ctx: BrowserContext, settings: Settings, 
   const excludedCompanies = settings.excludeCompanies.map((c) => c.toLowerCase());
   const excludedWords = settings.excludeTitleKeywords.map((w) => w.toLowerCase());
 
-  for (const s of settings.searches) {
+  const sources = [...(settings.generalFeeds ? GENERAL_FEEDS : []), ...settings.searches.map((x) => searchSource(x, settings))];
+  for (const src of sources) {
     for (let start = 0; start < 100 && added < want; start += 25) {
-      await page.goto(searchUrl(s, settings, start), { waitUntil: "domcontentloaded" });
-      await pause(2500, 4000);
+      await page.goto(src.url(start), { waitUntil: "domcontentloaded" });
+      await pause(3000, 4500);
+      if (!(await ensureLoggedIn(page))) return added;
       const ids = await collectIds(page);
-      logEvent(`LinkedIn search "${s.keywords}" (${s.location}) page ${start / 25 + 1}: ${ids.length} results`);
-      if (!ids.length) break;
+      logEvent(`LinkedIn ${src.label} page ${start / 25 + 1}: ${ids.length} jobs`);
+      if (!ids.length) {
+        if (start === 0) logEvent(`No job cards recognised on ${page.url()} (screenshot ${await screenshot(page, "no-cards")})`, null, "warn");
+        break;
+      }
       let freshOnPage = 0;
       for (const id of ids) {
         if (added >= want) break;

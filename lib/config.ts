@@ -17,6 +17,8 @@ export interface Settings {
   /** Prefer fresh jobs with few applicants. */
   earlyApply: { enabled: boolean; maxPostedHours: number; maxApplicants: number };
   easyApplyOnly: boolean;
+  /** Start each round with LinkedIn's own feeds (Recommended for you, Easy Apply jobs) before the searches. */
+  generalFeeds: boolean;
   searches: Search[];
   excludeCompanies: string[];
   excludeTitleKeywords: string[];
@@ -34,6 +36,7 @@ export const DEFAULT_SETTINGS: Settings = {
   minScore: 60,
   earlyApply: { enabled: true, maxPostedHours: 72, maxApplicants: 100 },
   easyApplyOnly: true,
+  generalFeeds: true,
   searches: [{ keywords: "Software Engineer", location: "India" }],
   excludeCompanies: [],
   excludeTitleKeywords: ["intern", "principal", "director"],
