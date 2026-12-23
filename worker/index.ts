@@ -29,8 +29,8 @@ async function scorePending(s: Settings) {
   const pending = all<{ id: number; title: string; company: string; location: string; description: string }>(
     "SELECT id, title, company, location, description FROM jobs WHERE status = 'discovered' ORDER BY id LIMIT 15",
   );
-  for (const j of pending) {
-    setWorkerStatus("scoring", `${j.title} @ ${j.company}`);
+  // Score a few at once: the model calls are the slow part.
+  const scoreOne = async (j: (typeof pending)[number]) => {
     try {
       const r = await scoreJob(modelFor("scoring", s.scoringModel), profile, j);
       const score = Math.round(r.score);
@@ -44,6 +44,11 @@ async function scorePending(s: Settings) {
       logEvent(`Scoring failed: ${(e as Error).message}`, j.id, "error");
       if (/api[_ ]key|authentication|credit|Gemini 40[13]|PERMISSION_DENIED/i.test((e as Error).message)) throw e;
     }
+  };
+  for (let i = 0; i < pending.length; i += 4) {
+    const batch = pending.slice(i, i + 4);
+    setWorkerStatus("scoring", batch.map((j) => `${j.title} @ ${j.company}`).join(", ").slice(0, 200));
+    await Promise.all(batch.map(scoreOne));
   }
 }
 
@@ -127,7 +132,8 @@ async function tick(): Promise<number> {
   if (!job) {
     setWorkerStatus("discovering", "Searching LinkedIn for new jobs");
     const ctx = await browser(s);
-    const added = await discoverLinkedIn(ctx, s, Math.max(10, (target - done) * 2));
+    // Small batches: find a few jobs, apply, then find more (the first application starts sooner).
+    const added = await discoverLinkedIn(ctx, s, Math.min(8, Math.max(3, (target - done) * 2)));
     logEvent(`Discovery found ${added} new job(s)`);
     await scorePending(s);
     job = nextJob(platform);

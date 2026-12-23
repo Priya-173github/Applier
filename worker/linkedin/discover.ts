@@ -197,10 +197,20 @@ export async function discoverLinkedIn(ctx: BrowserContext, settings: Settings, 
 
   const sources = [...(settings.generalFeeds ? GENERAL_FEEDS : []), ...settings.searches.map((x) => searchSource(x, settings))];
   const today = new Date().toLocaleDateString("en-CA");
-  for (const src of sources) {
+  // Continue where the last round stopped (same day), so pages already read aren't loaded again.
+  const cursor = kvGet<{ date: string; label: string; start: number } | null>("linkedin:cursor", null);
+  let first = 0, firstStart = 0;
+  if (cursor?.date === today) {
+    const i = sources.findIndex((x) => x.label === cursor.label);
+    if (i >= 0) [first, firstStart] = [i, cursor.start];
+  }
+  const ordered = [...sources.slice(first), ...sources.slice(0, first)];
+  for (const [n, src] of ordered.entries()) {
+    if (added >= want) return added;
     const emptyKey = `linkedin:empty:${src.label}`;
     if (kvGet<string>(emptyKey, "") === today) continue; // LinkedIn already said "no jobs" here today
-    for (let start = 0; start < 100 && added < want; start += 25) {
+    for (let start = n === 0 ? firstStart : 0; start < 100 && added < want; start += 25) {
+      kvSet("linkedin:cursor", { date: today, label: src.label, start });
       const data = watchJobData(page);
       await page.goto(src.url(start), { waitUntil: "domcontentloaded" });
       await pause(3000, 4500);
@@ -262,5 +272,6 @@ export async function discoverLinkedIn(ctx: BrowserContext, settings: Settings, 
       if (!freshOnPage && start > 0) break; // nothing new deeper in this search
     }
   }
+  if (added < want) kvSet("linkedin:cursor", null); // went through every search: start over next round
   return added;
 }
