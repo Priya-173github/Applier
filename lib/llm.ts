@@ -55,7 +55,11 @@ async function anthropicJson(opts: { model: string; system: string; user: string
 type GeminiPart = { text: string } | { inline_data: { mime_type: string; data: string } };
 
 /** Tried in order when the chosen model is overloaded or unreachable. */
-const GEMINI_FALLBACKS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"];
+// Free-tier quotas are per model, so spreading over several models keeps things running.
+const GEMINI_FALLBACKS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash", "gemini-3.7-flash"];
+/** Models whose daily quota ran out: skipped until tomorrow (local date). */
+const exhausted = new Map<string, string>();
+const today = () => new Date().toLocaleDateString("en-CA");
 
 async function geminiOnce(model: string, body: Record<string, unknown>, key: string): Promise<string> {
   for (let attempt = 0; ; attempt++) {
@@ -68,6 +72,13 @@ async function geminiOnce(model: string, body: Record<string, unknown>, key: str
     } catch (e) {
       if (attempt < 2) { await new Promise((r) => setTimeout(r, 2000 * 2 ** attempt)); continue; }
       throw new Error(`Gemini unreachable (${model}): ${(e as Error).message}`);
+    }
+    if (res.status === 429) {
+      const j = (await res.clone().json().catch(() => ({}))) as any;
+      if (/quota/i.test(j?.error?.message ?? "")) {
+        exhausted.set(model, today()); // daily quota used up: don't wait, move on
+        throw new Error(`Gemini 429 (${model}): daily quota used up`);
+      }
     }
     if ((res.status === 429 || res.status >= 500) && attempt < 2) {
       await new Promise((r) => setTimeout(r, 3000 * 2 ** attempt)); // rate limit / overload: back off
@@ -84,7 +95,8 @@ async function geminiOnce(model: string, body: Record<string, unknown>, key: str
 async function geminiGenerate(model: string, body: Record<string, unknown>): Promise<string> {
   const key = process.env.GEMINI_API_KEY;
   if (!key) throw new Error("GEMINI_API_KEY is not set in .env");
-  const chain = [model, ...GEMINI_FALLBACKS.filter((m) => m !== model)];
+  const chain = [model, ...GEMINI_FALLBACKS.filter((m) => m !== model)].filter((m) => exhausted.get(m) !== today());
+  if (!chain.length) throw new Error("Gemini: every model's free daily quota is used up. It resets tomorrow, or enable billing on your Gemini key.");
   let lastErr: Error | null = null;
   for (const m of chain) {
     try {

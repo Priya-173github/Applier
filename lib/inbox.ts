@@ -8,8 +8,15 @@ export const gmailConfigured = () => !!(process.env.GMAIL_USER && process.env.GM
 
 /** Only emails that look job-related are read and sent to the AI. Everything else is ignored. */
 const JOBBY_FROM = /linkedin|indeed|hirist|wellfound|angel\.co|instahyre|naukri|workday|myworkday|greenhouse|lever\.co|ashby|smartrecruiters|icims|taleo|successfactors|zoho.?recruit|darwinbox|keka|freshteam|recruit|talent|careers|hiring|jobs?@|hr@/i;
-const JOBBY_SUBJECT = /application|applied|interview|assessment|assignment|coding (test|challenge)|unfortunately|next steps|candidate|position|role|verify|verification|one.time|otp|code/i;
-const NOISE = /job alert|jobs you may be interested|recommended jobs|new jobs for you|is hiring|people also viewed|weekly digest/i;
+const JOBBY_SUBJECT = /your application|application (was )?(sent|received|submitted)|thank(s| you) for (applying|your (application|interest))|applied (to|for)|interview|assessment|take.home|coding (test|challenge|round)|hackerrank|codility|unfortunately|not (be )?moving forward|next steps|verify your email|verification code|one.time (password|code)|\botp\b/i;
+const NOISE = /job alert|jobs you may be interested|recommended jobs|new jobs for you|is hiring|people also viewed|weekly digest|newsletter|webinar|\bupdate\b|pull request|\bPR\b|run failed/i;
+/** Developer tools and other automated senders that are never about applications. */
+const NOISE_FROM = /github|gitlab|bitbucket|atlassian|jira|slack|notion|vercel|render\.com|netlify|figma|google\.com|oracle|medium|substack|discord/i;
+
+export function isJobEmail(from: string, subject: string) {
+  const jobSender = JOBBY_FROM.test(from) && !NOISE_FROM.test(from);
+  return (jobSender || (JOBBY_SUBJECT.test(subject) && !NOISE_FROM.test(from))) && !NOISE.test(subject);
+}
 
 function client() {
   return new ImapFlow({
@@ -52,7 +59,7 @@ export async function checkInbox(): Promise<number> {
     for await (const m of imap.fetch(uids, { envelope: true }, { uid: true })) {
       const from = m.envelope?.from?.map((a) => `${a.name ?? ""} <${a.address ?? ""}>`).join(", ") ?? "";
       const subject = m.envelope?.subject ?? "";
-      if ((JOBBY_FROM.test(from) || JOBBY_SUBJECT.test(subject)) && !NOISE.test(subject)) candidates.push({ uid: m.uid, from, subject, date: m.envelope?.date ? new Date(m.envelope.date) : undefined });
+      if (isJobEmail(from, subject)) candidates.push({ uid: m.uid, from, subject, date: m.envelope?.date ? new Date(m.envelope.date) : undefined });
     }
     const model = modelFor("scoring", getSettings().scoringModel);
     for (const c of candidates) {
