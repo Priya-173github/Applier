@@ -113,6 +113,25 @@ export function logEvent(message: string, jobId: number | null = null, level: "i
 }
 
 /** Applications counted against today's target (local date). */
+/** "Acme Technologies Pvt. Ltd." -> "acme technologies": compare company names loosely. */
+export function companyKey(name: string | null | undefined): string {
+  return (name ?? "")
+    .toLowerCase()
+    .replace(/\s*[•|(].*$/, "")
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .replace(/\b(private|pvt|limited|ltd|llp|inc|llc|corp|corporation|co|india|the)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Companies you've applied to today, on any site (from the database, so it survives restarts). */
+export function companiesAppliedToday(): Set<string> {
+  const rows = all<{ company: string }>(
+    "SELECT DISTINCT company FROM jobs WHERE applied_at IS NOT NULL AND date(applied_at, 'localtime') = date('now', 'localtime')",
+  );
+  return new Set(rows.map((r) => companyKey(r.company)).filter(Boolean));
+}
+
 export function appliedToday(platform?: string): number {
   const r = get<{ n: number }>(
     `SELECT COUNT(*) n FROM jobs WHERE applied_at IS NOT NULL

@@ -7,7 +7,7 @@ if (fs.existsSync(".env.local")) process.loadEnvFile(".env.local");
 else if (fs.existsSync(".env")) process.loadEnvFile(".env");
 
 import type { BrowserContext, Page } from "playwright";
-import { all, appliedToday, get, kvGet, kvSet, logEvent, run } from "../lib/db";
+import { all, appliedToday, companiesAppliedToday, companyKey, get, kvGet, kvSet, logEvent, run } from "../lib/db";
 import { getProfile, getSettings, setWorkerStatus, type Platform, type Settings } from "../lib/config";
 import { modelFor, scoreJob } from "../lib/llm";
 import { openBrowser, rand, saveHtml, screenshot, setFastMode, sleep } from "./browser";
@@ -46,7 +46,17 @@ async function scorePending(s: Settings, platform: Platform) {
 type PendingJob = { id: number; title: string; company: string; location: string; description: string };
 
 /** Score one job; it becomes 'queued' (good enough to apply) or 'skipped'. Returns true when queued. */
+/** Skip (without scoring or opening the form) a job at a company you already applied to today. */
+function sameCompanyToday(j: { id: number; title: string; company: string }): boolean {
+  const key = companyKey(j.company);
+  if (!key || !companiesAppliedToday().has(key)) return false;
+  run("UPDATE jobs SET status = 'skipped', reason = 'Already applied to this company today', updated_at = datetime('now') WHERE id = ?", j.id);
+  logEvent(`Skipped ${j.title} @ ${j.company}: already applied to this company today`, j.id);
+  return true;
+}
+
 async function scoreOne(s: Settings, profile: ReturnType<typeof getProfile>, j: PendingJob): Promise<boolean> {
+    if (sameCompanyToday(j)) return false;
     try {
       const r = await scoreJob(modelFor("scoring", s.scoringModel), profile, j);
       const score = Math.round(r.score);
@@ -168,6 +178,7 @@ async function tick(platform: Platform): Promise<number> {
 
   type QueuedJob = NonNullable<ReturnType<typeof nextJob>>;
   const applyOne = async (job: QueuedJob) => {
+    if (sameCompanyToday(job)) return;
     const done = appliedToday(platform);
     if (done >= target || kvGet(`limit:${platform}`, "") === today() || getSettings().paused) { stop = true; return; }
     status("applying", `${job.title} @ ${job.company} (${done}/${target} today)`);
