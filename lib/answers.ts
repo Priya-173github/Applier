@@ -54,6 +54,18 @@ export interface Resolved {
   source: string;
 }
 
+/**
+ * Saved answers may contain {today+N}: replaced with the date N days from today when used
+ * ("23 Mar 2027" in text fields, "2027-03-23" in date fields).
+ */
+export function expandDates(answer: string, fieldType = "text"): string {
+  return answer.replace(/\{today\+(\d+)\}/g, (_, n) => {
+    const d = new Date(Date.now() + Number(n) * 86_400_000);
+    if (fieldType === "date") return d.toLocaleDateString("en-CA");
+    return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+  });
+}
+
 export async function resolveAnswer(opts: {
   question: string;
   fieldType: string;
@@ -79,7 +91,7 @@ export async function resolveAnswer(opts: {
     .map((b) => ({ b, s: b.norm === norm ? 1 : similarity(b.question, question) }))
     .sort((x, y) => y.s - x.s)[0];
   if (best && best.s >= 0.8) {
-    const ans = matchOption(best.b.answer, options);
+    const ans = matchOption(expandDates(best.b.answer, opts.fieldType), options);
     if (ans) {
       run("UPDATE answers SET used_count = used_count + 1 WHERE id = ?", best.b.id);
       return { answer: ans, source: "answer_bank" };
