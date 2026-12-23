@@ -94,18 +94,35 @@ export async function resolveAnswer(opts: {
     const r = await answerQuestion({ model: modelFor("answer", getSettings().answerModel), profile, bank: related, ...opts });
     if (r.source === "unknown" || r.confidence === "low" || !r.answer.trim()) return { answer: null, source: "unknown" };
     const ans = matchOption(r.answer, options);
-    return ans ? { answer: ans, source: r.source } : { answer: null, source: "unknown" };
+    if (!ans) return { answer: null, source: "unknown" };
+    if (shouldKeepAuto(question, ans, opts.fieldType, opts.job.company)) saveAnswer(question, ans, "auto");
+    return { answer: ans, source: r.source };
   } catch (e) {
     console.error("answerQuestion failed:", (e as Error).message);
     return { answer: null, source: "error" };
   }
 }
 
-export function saveAnswer(question: string, answer: string) {
+/** Save an answer. Your own answers ('user') always win; an 'auto' answer never overwrites one of yours. */
+export function saveAnswer(question: string, answer: string, source: "user" | "auto" = "user") {
   run(
-    "INSERT INTO answers(question, norm, answer) VALUES(?, ?, ?) ON CONFLICT(norm) DO UPDATE SET answer = excluded.answer, question = excluded.question",
+    `INSERT INTO answers(question, norm, answer, source) VALUES(?, ?, ?, ?)
+     ON CONFLICT(norm) DO UPDATE SET answer = excluded.answer, question = excluded.question, source = excluded.source
+     WHERE excluded.source = 'user' OR answers.source = 'auto'`,
     question.trim(),
     normalize(question),
     answer.trim(),
+    source,
   );
+}
+
+/**
+ * Keep AI answers that are facts about you (years, yes/no, numbers, choices) so every company gets
+ * the same answer. Skip long free text and anything specific to one company ("Why do you want to join X?").
+ */
+function shouldKeepAuto(question: string, answer: string, fieldType: string, company: string): boolean {
+  if (fieldType === "textarea" || answer.length > 80) return false;
+  if (company && question.toLowerCase().includes(company.toLowerCase())) return false;
+  if (/\b(why|describe|tell us|explain|cover letter|about yourself)\b/i.test(question)) return false;
+  return true;
 }

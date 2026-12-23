@@ -74,6 +74,9 @@ function open(): DatabaseSync {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+  // Answer bank: who wrote each answer ('user' = you, 'auto' = written by the AI and saved for reuse).
+  const cols = (db.prepare("PRAGMA table_info(answers)").all() as { name: string }[]).map((c) => c.name);
+  if (!cols.includes("source")) db.exec("ALTER TABLE answers ADD COLUMN source TEXT NOT NULL DEFAULT 'user'");
   return db;
 }
 

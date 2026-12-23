@@ -5,13 +5,13 @@ import PageHead from "@/components/PageHead";
 
 export default async function Answers({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
   const { q = "" } = await searchParams;
-  const rows = all<{ id: number; question: string; answer: string; used_count: number }>(
-    `SELECT id, question, answer, used_count FROM answers ${q ? "WHERE question LIKE ? OR answer LIKE ?" : ""} ORDER BY id DESC`,
+  const rows = all<{ id: number; question: string; answer: string; used_count: number; source: string }>(
+    `SELECT id, question, answer, used_count, source FROM answers ${q ? "WHERE question LIKE ? OR answer LIKE ?" : ""} ORDER BY id DESC`,
     ...(q ? [`%${q}%`, `%${q}%`] : []),
   );
   return (
     <>
-      <PageHead title="Answer bank" sub={`${rows.length} saved answers, used before anything else. Similar wording matches too.`} />
+      <PageHead title="Answer bank" sub={`${rows.length} saved answers, used before anything else. Similar wording matches too. "Written by AI" answers were saved automatically; edit any that are wrong and they become yours.`} />
       <div className="stack">
       <form action={upsertAnswer} className="card">
         <h3>Add an answer</h3>
@@ -28,7 +28,13 @@ export default async function Answers({ searchParams }: { searchParams: Promise<
             <input type="hidden" name="id" value={r.id} />
             <div className="row">
               <div><label>Question</label><input name="question" defaultValue={r.question} /></div>
-              <div><label>Answer (used {r.used_count}×)</label><input name="answer" defaultValue={r.answer} /></div>
+              <div>
+                <label>
+                  Answer (used {r.used_count}×){" "}
+                  {r.source === "auto" ? <span className="pill action_needed">Written by AI</span> : null}
+                </label>
+                <input name="answer" defaultValue={r.answer} />
+              </div>
             </div>
             <div className="actions">
               <button className="secondary">Save</button>
