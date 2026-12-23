@@ -33,7 +33,8 @@ async function labelOf(el: Locator): Promise<{ label: string; required: boolean 
     const e = node as HTMLInputElement;
     if (e.closest("header, nav, [role='search'], [role='banner'], #global-nav")) return { label: "", required: false };
     let label = "";
-    if (e.id) label = (document.querySelector(`label[for="${CSS.escape(e.id)}"]`) as HTMLElement | null)?.innerText ?? "";
+    const root = e.getRootNode() as Document | ShadowRoot;
+    if (e.id) label = (root.querySelector(`label[for="${CSS.escape(e.id)}"]`) as HTMLElement | null)?.innerText ?? "";
     if (!label) label = e.getAttribute("aria-label") ?? "";
     if (!label) {
       const group = e.closest("[data-test-form-element], .fb-dash-form-element, .jobs-easy-apply-form-element, fieldset");
@@ -177,6 +178,8 @@ async function closeModal(page: Page) {
   await pause(400, 800);
 }
 
+const ACTION = /continue to next step|^next$|^review|^preview|submit application/i;
+
 const errorsIn = (modal: Locator) =>
   modal.locator(".artdeco-inline-feedback--error:visible, [data-test-form-element-error-messages]:visible").allInnerTexts();
 
@@ -201,7 +204,11 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
   }
 
   // LinkedIn shows the form either as a pop-up or as a full page at /jobs/view/<id>/apply/.
-  const dialog = page.locator('div[role="dialog"]').filter({ hasText: /apply|contact info|resume|questions/i }).first();
+  // Several dialogs can exist (hidden overlays, upsells); take the one with the form's action buttons.
+  const dialog = page
+    .locator('[role="dialog"]:visible')
+    .filter({ has: page.getByRole("button", { name: ACTION }) })
+    .first();
   let modal: Locator | null = null;
   for (let i = 0; i < 20 && !modal; i++) {
     if (await dialog.isVisible().catch(() => false)) modal = dialog;
@@ -238,9 +245,14 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
     const follow = modal.locator('input[type="checkbox"]#follow-company-checkbox');
     if (await follow.isChecked().catch(() => false)) await modal.locator('label[for="follow-company-checkbox"]').click().catch(() => {});
 
-    const submit = modal.getByRole("button", { name: /submit application/i });
-    const review = modal.getByRole("button", { name: /^(review|preview)/i });
-    const next = modal.getByRole("button", { name: /continue to next step|^next$/i });
+    const btn = async (name: RegExp) => {
+      const own = modal!.getByRole("button", { name }).first();
+      if (await own.isVisible().catch(() => false)) return own;
+      return page.locator('[role="dialog"]:visible').getByRole("button", { name }).first();
+    };
+    const submit = await btn(/submit application/i);
+    const review = await btn(/^(review|preview)/i);
+    const next = await btn(/continue to next step|^next$/i);
 
     if (await submit.isVisible().catch(() => false)) {
       await pause(800, 1600);
