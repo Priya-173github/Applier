@@ -3,7 +3,7 @@ import type { Locator, Page } from "playwright";
 import { resolveAnswer } from "../../lib/answers";
 import { getProfile } from "../../lib/config";
 import { logEvent, run } from "../../lib/db";
-import { pause, rand, screenshot } from "../browser";
+import { pause, rand, saveHtml, screenshot } from "../browser";
 import { ensureLoggedIn } from "./session";
 
 export interface ApplyResult {
@@ -180,6 +180,17 @@ async function closeModal(page: Page) {
 
 const ACTION = /continue to next step|^next$|^review|^preview|submit application/i;
 
+const DIALOG = '[role="dialog"]:visible, dialog[open], [aria-modal="true"]:visible';
+
+/** The visible apply pop-up: the dialog (in any frame) that holds the form's action buttons. */
+async function findDialog(page: Page): Promise<Locator | null> {
+  for (const frame of page.frames()) {
+    const d = frame.locator(DIALOG).filter({ has: frame.getByRole("button", { name: ACTION }) }).last();
+    if (await d.isVisible().catch(() => false)) return d;
+  }
+  return null;
+}
+
 const errorsIn = (modal: Locator) =>
   modal.locator(".artdeco-inline-feedback--error:visible, [data-test-form-element-error-messages]:visible").allInnerTexts();
 
@@ -203,23 +214,20 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
     return { status: "limit_reached", reason: "LinkedIn daily Easy Apply limit reached", answers };
   }
 
-  // LinkedIn shows the form either as a pop-up or as a full page at /jobs/view/<id>/apply/.
-  // Several dialogs can exist (hidden overlays, upsells); take the one with the form's action buttons.
-  const dialog = page
-    .locator('[role="dialog"]:visible')
-    .filter({ has: page.getByRole("button", { name: ACTION }) })
-    .first();
+  // LinkedIn shows the form as a pop-up (sometimes while the address changes to /apply/), or as a
+  // full page at /jobs/view/<id>/apply/. Prefer a pop-up; fall back to <main> only on the full page.
   let modal: Locator | null = null;
-  for (let i = 0; i < 20 && !modal; i++) {
-    if (await dialog.isVisible().catch(() => false)) modal = dialog;
-    else if (/\/apply\b/.test(page.url())) {
-      // Use all of <main>: the Next/Preview/Submit buttons can sit outside the <form>.
-      await page.locator("main form").first().waitFor({ timeout: 10000 }).catch(() => {});
-      modal = page.locator("main").first();
-    } else await pause(500, 700);
+  for (let i = 0; i < 24 && !modal; i++) {
+    modal = await findDialog(page);
+    if (!modal && i >= 8 && /\/apply\b/.test(page.url())) {
+      const main = page.locator("main").first();
+      if (await main.getByRole("button", { name: ACTION }).first().isVisible().catch(() => false)) modal = main;
+    }
+    if (!modal) await pause(500, 700);
   }
   if (!modal) {
     const shot = await screenshot(page, `noform-${job.id}`);
+    logEvent(`Easy Apply form not found; saved page copy ${await saveHtml(page, `noform-${job.id}`)}`, job.id, "warn");
     return { status: "failed", reason: "Easy Apply form did not open", answers, screenshot: shot };
   }
 
@@ -248,7 +256,11 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
     const btn = async (name: RegExp) => {
       const own = modal!.getByRole("button", { name }).first();
       if (await own.isVisible().catch(() => false)) return own;
-      return page.locator('[role="dialog"]:visible').getByRole("button", { name }).first();
+      for (const frame of page.frames()) {
+        const b = frame.locator(DIALOG).getByRole("button", { name }).first();
+        if (await b.isVisible().catch(() => false)) return b;
+      }
+      return page.getByRole("button", { name }).first();
     };
     const submit = await btn(/submit application/i);
     const review = await btn(/^(review|preview)/i);
@@ -258,11 +270,14 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
       await pause(800, 1600);
       await submit.click();
       await pause(2500, 4000);
-      const done = await page
-        .getByText(/application was sent|your application was sent|application submitted/i)
-        .first()
-        .isVisible({ timeout: 8000 })
-        .catch(() => false);
+      const sent = /application was sent|your application was sent|application submitted/i;
+      let done = false;
+      for (let i = 0; i < 16 && !done; i++) {
+        for (const frame of page.frames()) {
+          if (await frame.getByText(sent).first().isVisible().catch(() => false)) { done = true; break; }
+        }
+        if (!done) await pause(400, 600);
+      }
       const shot = await screenshot(page, `applied-${job.id}`);
       await page.getByRole("button", { name: /dismiss|done/i }).first().click({ timeout: 3000 }).catch(() => {});
       return done
@@ -273,6 +288,7 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
     else if (await next.isVisible().catch(() => false)) await next.click();
     else {
       const shot = await screenshot(page, `nobtn-${job.id}`);
+      logEvent(`No Next/Review/Submit button found; saved page copy ${await saveHtml(page, `nobtn-${job.id}`)}`, job.id, "warn");
       await closeModal(page);
       return { status: "failed", reason: "Could not find Next/Review/Submit button", answers, screenshot: shot };
     }
