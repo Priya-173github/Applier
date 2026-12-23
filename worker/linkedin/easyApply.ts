@@ -31,6 +31,7 @@ const clean = (s: string) => {
 async function labelOf(el: Locator): Promise<{ label: string; required: boolean }> {
   return el.evaluate((node) => {
     const e = node as HTMLInputElement;
+    if (e.closest("header, nav, [role='search'], [role='banner'], #global-nav")) return { label: "", required: false };
     let label = "";
     if (e.id) label = (document.querySelector(`label[for="${CSS.escape(e.id)}"]`) as HTMLElement | null)?.innerText ?? "";
     if (!label) label = e.getAttribute("aria-label") ?? "";
@@ -41,6 +42,38 @@ async function labelOf(el: Locator): Promise<{ label: string; required: boolean 
     const required = e.required || e.getAttribute("aria-required") === "true" || /\*/.test(label);
     return { label, required };
   }).then((r) => ({ label: clean(r.label), required: r.required }));
+}
+
+/**
+ * Resume step: LinkedIn lists previously uploaded resumes (newest first) as radio choices or
+ * selectable cards. If none is selected, pick the first one.
+ */
+async function pickResume(form: Locator, answers: ApplyResult["answers"]) {
+  const picked = await form.evaluate((root) => {
+    const isFile = (t: string) => /\.(pdf|docx?)\b/i.test(t);
+    const radios = [...root.querySelectorAll('input[type="radio"]')] as HTMLInputElement[];
+    const resumeRadios = radios.filter((r) => {
+      const l = (r.id && root.querySelector(`label[for="${CSS.escape(r.id)}"]`)) || r.closest("label") || r.parentElement;
+      return isFile((l as HTMLElement | null)?.innerText ?? "");
+    });
+    if (resumeRadios.length) {
+      if (resumeRadios.some((r) => r.checked)) return "";
+      const r = resumeRadios[0];
+      const l = (r.id && root.querySelector(`label[for="${CSS.escape(r.id)}"]`)) as HTMLElement | null;
+      (l ?? r).click();
+      return "radio";
+    }
+    const cards = ([...root.querySelectorAll("[aria-checked], [aria-selected], [class*='document-upload'][class*='card']")] as HTMLElement[])
+      .filter((c) => isFile(c.innerText ?? ""));
+    if (!cards.length || cards.some((c) => c.getAttribute("aria-checked") === "true" || c.getAttribute("aria-selected") === "true" || /selected/i.test(c.className)))
+      return "";
+    cards[0].click();
+    return "card";
+  }).catch(() => "");
+  if (picked) {
+    answers.push({ question: "Resume", answer: "latest uploaded resume", source: "auto" });
+    await pause(600, 1200);
+  }
 }
 
 async function fillStep(page: Page, modal: Locator, job: Job, answers: ApplyResult["answers"], unknowns: Unknown[]) {
@@ -65,6 +98,8 @@ async function fillStep(page: Page, modal: Locator, job: Job, answers: ApplyResu
       await pause(1500, 2500);
     }
   }
+
+  await pickResume(modal, answers);
 
   // Text inputs and textareas.
   const inputs = modal.locator(
@@ -121,6 +156,7 @@ async function fillStep(page: Page, modal: Locator, job: Job, answers: ApplyResu
     });
     const question = clean(info.legend);
     if (!question) continue;
+    if (info.options.length && info.options.every((o) => /\.(pdf|docx?)\b/i.test(o))) continue; // resume list, handled by pickResume
     // A lone consent checkbox ("I agree to the terms...").
     if (kind === "checkbox" && info.options.length === 1 && /agree|consent|acknowledge|terms|privacy/i.test(info.options[0] + question)) {
       await fs_.locator("label").first().click();
@@ -154,17 +190,31 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
   if (/no longer accepting applications/i.test(body)) return { status: "skipped", reason: "No longer accepting applications", answers };
   if (/Applied\s+\d+\s+\w+\s+ago|Application submitted/i.test(body)) return { status: "skipped", reason: "Already applied", answers };
 
-  const button = page.locator("main").getByRole("button", { name: /easy apply/i }).first();
+  const main = page.locator("main");
+  const button = main.getByRole("button", { name: /easy apply/i }).or(main.getByRole("link", { name: /easy apply/i })).first();
   if (!(await button.isVisible({ timeout: 5000 }).catch(() => false))) return { status: "skipped", reason: "No Easy Apply button", answers };
   await button.click();
-  await pause(1500, 2500);
+  await pause(2000, 3000);
 
   if (/reached the (daily )?(easy apply )?(application )?limit|limit daily submissions/i.test(await page.locator("body").innerText())) {
     return { status: "limit_reached", reason: "LinkedIn daily Easy Apply limit reached", answers };
   }
 
-  const modal = page.locator('div[role="dialog"]').filter({ hasText: /apply/i }).first();
-  await modal.waitFor({ timeout: 10000 });
+  // LinkedIn shows the form either as a pop-up or as a full page at /jobs/view/<id>/apply/.
+  const dialog = page.locator('div[role="dialog"]').filter({ hasText: /apply|contact info|resume|questions/i }).first();
+  let modal: Locator | null = null;
+  for (let i = 0; i < 20 && !modal; i++) {
+    if (await dialog.isVisible().catch(() => false)) modal = dialog;
+    else if (/\/apply\b/.test(page.url())) {
+      // Use all of <main>: the Next/Preview/Submit buttons can sit outside the <form>.
+      await page.locator("main form").first().waitFor({ timeout: 10000 }).catch(() => {});
+      modal = page.locator("main").first();
+    } else await pause(500, 700);
+  }
+  if (!modal) {
+    const shot = await screenshot(page, `noform-${job.id}`);
+    return { status: "failed", reason: "Easy Apply form did not open", answers, screenshot: shot };
+  }
 
   let stuckCount = 0;
   let lastProgress = "";
@@ -189,7 +239,7 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
     if (await follow.isChecked().catch(() => false)) await modal.locator('label[for="follow-company-checkbox"]').click().catch(() => {});
 
     const submit = modal.getByRole("button", { name: /submit application/i });
-    const review = modal.getByRole("button", { name: /^review/i });
+    const review = modal.getByRole("button", { name: /^(review|preview)/i });
     const next = modal.getByRole("button", { name: /continue to next step|^next$/i });
 
     if (await submit.isVisible().catch(() => false)) {
