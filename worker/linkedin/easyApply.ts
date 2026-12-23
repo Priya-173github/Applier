@@ -178,7 +178,20 @@ async function closeModal(page: Page) {
   await pause(400, 800);
 }
 
-const ACTION = /continue to next step|^next$|^review|^preview|submit application/i;
+const ACTION = /continue to next step|^next$|^review|^preview|^submit( application)?$/i;
+const SENT = /application was sent|your application was sent|application submitted/i;
+
+/** True when LinkedIn shows "Your application was sent" (in any frame or pop-up). */
+async function sentShown(page: Page, waitMs = 0): Promise<boolean> {
+  const until = Date.now() + waitMs;
+  do {
+    for (const frame of page.frames()) {
+      if (await frame.getByText(SENT).first().isVisible().catch(() => false)) return true;
+    }
+    if (waitMs) await pause(400, 600);
+  } while (Date.now() < until);
+  return false;
+}
 
 const DIALOG = '[role="dialog"]:visible, dialog[open], [aria-modal="true"]:visible';
 
@@ -262,7 +275,7 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
       }
       return page.getByRole("button", { name }).first();
     };
-    const submit = await btn(/submit application/i);
+    const submit = await btn(/^submit( application)?$/i);
     const review = await btn(/^(review|preview)/i);
     const next = await btn(/continue to next step|^next$/i);
 
@@ -270,14 +283,7 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
       await pause(800, 1600);
       await submit.click();
       await pause(2500, 4000);
-      const sent = /application was sent|your application was sent|application submitted/i;
-      let done = false;
-      for (let i = 0; i < 16 && !done; i++) {
-        for (const frame of page.frames()) {
-          if (await frame.getByText(sent).first().isVisible().catch(() => false)) { done = true; break; }
-        }
-        if (!done) await pause(400, 600);
-      }
+      const done = await sentShown(page, 8000);
       const shot = await screenshot(page, `applied-${job.id}`);
       await page.getByRole("button", { name: /dismiss|done/i }).first().click({ timeout: 3000 }).catch(() => {});
       return done
@@ -286,7 +292,12 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
     }
     if (await review.isVisible().catch(() => false)) await review.click();
     else if (await next.isVisible().catch(() => false)) await next.click();
-    else {
+    else if (await sentShown(page, 3000)) {
+      // The last click already submitted (LinkedIn's final button wording varies).
+      const shot = await screenshot(page, `applied-${job.id}`);
+      await page.getByRole("button", { name: /dismiss|done|not now/i }).first().click({ timeout: 3000 }).catch(() => {});
+      return { status: "applied", answers, screenshot: shot };
+    } else {
       const shot = await screenshot(page, `nobtn-${job.id}`);
       logEvent(`No Next/Review/Submit button found; saved page copy ${await saveHtml(page, `nobtn-${job.id}`)}`, job.id, "warn");
       await closeModal(page);
