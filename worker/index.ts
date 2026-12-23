@@ -141,7 +141,10 @@ async function tick(platform: Platform): Promise<number> {
     return 20_000;
   }
   const hour = new Date().getHours();
-  if (hour < s.workHours.start || hour >= s.workHours.end) {
+  const { start, end } = s.workHours;
+  // Hours may run past midnight, e.g. 9 to 1 means 9:00 AM until 1:00 AM.
+  const working = start < end ? hour >= start && hour < end : hour >= start || hour < end;
+  if (!working) {
     setWorkerStatus("sleeping", `Outside working hours (${s.workHours.start}:00-${s.workHours.end}:00)`);
     return 5 * 60_000;
   }
