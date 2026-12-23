@@ -38,7 +38,41 @@ const GENERAL_FEEDS: Source[] = [
   { label: "Easy Apply jobs", url: (start) => `https://www.linkedin.com/jobs/collections/easy-apply/${start ? `?start=${start}` : ""}` },
 ];
 
-async function collectIds(page: Page): Promise<string[]> {
+const ID_PATTERNS = [
+  /jobs\/view\/(\d{8,})/g,
+  /currentJobId=(\d{8,})/g,
+  /jobPosting(?:Card)?[:(,]+(\d{8,})/g,
+  /urn:li:job[A-Za-z]*:(\d{8,})/g,
+  /"jobId"\s*:\s*"?(\d{8,})/g,
+];
+
+/** Pull job ids out of any text: page source, JSON or LinkedIn's streamed page data. */
+export function idsInText(text: string): string[] {
+  const ids = new Set<string>();
+  const clean = text.replace(/%3A/gi, ":").replace(/\\u002F/gi, "/").replace(/\\"/g, '"');
+  for (const p of ID_PATTERNS) for (const m of clean.matchAll(p)) ids.add(m[1]);
+  return [...ids];
+}
+
+/**
+ * Collects the job ids LinkedIn sends to the page in the background (its job list loads as data,
+ * not always as cards with ids). Call before navigating; read `ids` after the page has loaded.
+ */
+export function watchJobData(page: Page) {
+  const ids = new Set<string>();
+  const onResponse = async (res: import("playwright").Response) => {
+    const url = res.url();
+    if (!/linkedin\.com/.test(url) || !/voyager|graphql|jobs|search|rsc|flagship/i.test(url)) return;
+    const type = res.headers()["content-type"] ?? "";
+    if (!/json|text|x-component|octet/i.test(type)) return;
+    const body = await res.text().catch(() => "");
+    if (body.length < 4_000_000) for (const id of idsInText(body)) ids.add(id);
+  };
+  page.on("response", onResponse);
+  return { ids, stop: () => page.off("response", onResponse) };
+}
+
+export async function collectIds(page: Page): Promise<string[]> {
   // Scroll every scrollable list (the job list is its own scroll box) and the window, so lazy cards render.
   for (let i = 0; i < 10; i++) {
     await page.evaluate(`(() => {
@@ -52,7 +86,7 @@ async function collectIds(page: Page): Promise<string[]> {
   }
   // Job ids appear in different places depending on LinkedIn's layout: data attributes, links, URNs.
   // String.raw keeps the regex backslashes intact (a plain template string would strip them).
-  return page.evaluate(String.raw`(() => {
+  const fromDom = (await page.evaluate(String.raw`(() => {
     const ids = new Set();
     const pats = [/\/jobs\/view\/(\d{6,})/, /currentJobId=(\d{6,})/, /jobPosting[:(]+(\d{6,})/, /fsd_jobPosting:(\d{6,})/, /urn:li:job[A-Za-z]*:(\d{6,})/];
     document.querySelectorAll('[data-occludable-job-id],[data-job-id]').forEach((e) => {
@@ -67,7 +101,10 @@ async function collectIds(page: Page): Promise<string[]> {
       }
     });
     return [...ids];
-  })()`) as Promise<string[]>;
+  })()`)) as string[];
+  // Also scan the full page source: LinkedIn embeds the result list as data inside the page.
+  const source = await page.content().catch(() => "");
+  return [...new Set([...fromDom, ...idsInText(source)])];
 }
 
 export function parsePostedHours(text: string): number | null {
@@ -141,10 +178,14 @@ export async function discoverLinkedIn(ctx: BrowserContext, settings: Settings, 
     const emptyKey = `linkedin:empty:${src.label}`;
     if (kvGet<string>(emptyKey, "") === today) continue; // LinkedIn already said "no jobs" here today
     for (let start = 0; start < 100 && added < want; start += 25) {
+      const data = watchJobData(page);
       await page.goto(src.url(start), { waitUntil: "domcontentloaded" });
       await pause(3000, 4500);
-      if (!(await ensureLoggedIn(page))) return added;
-      const ids = await collectIds(page);
+      if (!(await ensureLoggedIn(page))) { data.stop(); return added; }
+      const domIds = await collectIds(page);
+      await pause(800, 1200);
+      data.stop();
+      const ids = [...new Set([...domIds, ...data.ids])];
       logEvent(`LinkedIn ${src.label} page ${start / 25 + 1}: ${ids.length} jobs`);
       if (!ids.length) {
         const noJobs = await page.getByText(/no matching jobs found/i).first().isVisible().catch(() => false);
