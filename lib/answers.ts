@@ -63,6 +63,15 @@ export async function resolveAnswer(opts: {
   const profile = getProfile();
   const { question, options } = opts;
 
+  // 0. "Are you (or were you) employed by <company>?" - Yes only if that company is in your resume.
+  if (/(currently|previously|ever|before).{0,40}(employed|worked|work) (by|for|at)|former (employee|contractor)|(employed|worked) (by|for|at) .{0,60}(before|previously|in the past)/i.test(question)) {
+    const name = opts.job.company.trim().toLowerCase();
+    const history = `${profile.resumeText}\n${profile.currentCompany}`.toLowerCase();
+    const worked = name.length > 2 && history.includes(name);
+    const ans = matchOption(worked ? "Yes" : "No", options);
+    if (ans) return { answer: ans, source: "profile" };
+  }
+
   // 1. Saved answers (exact, then close match).
   const bank = all<{ id: number; question: string; norm: string; answer: string }>("SELECT id, question, norm, answer FROM answers");
   const norm = normalize(question);
