@@ -1,7 +1,7 @@
 import type { BrowserContext, Page } from "playwright";
 import { get, kvGet, kvSet, logEvent, run } from "../../lib/db";
 import type { Search, Settings } from "../../lib/config";
-import { pause, screenshot } from "../browser";
+import { pause, saveHtml, screenshot } from "../browser";
 import { ensureLoggedIn } from "./session";
 
 interface Source {
@@ -95,9 +95,14 @@ export async function readJob(page: Page, id: string) {
 
   return page.evaluate(() => {
     const txt = (sel: string) => (document.querySelector(sel) as HTMLElement | null)?.innerText?.trim() ?? "";
-    const title = txt(".job-details-jobs-unified-top-card__job-title h1") || txt("h1");
+    // Tab title is "Job title | Company | LinkedIn" on every layout; use it when the page markup changes.
+    const tabParts = document.title.replace(/^\(\d+\)\s*/, "").split(" | ");
+    const title =
+      txt(".job-details-jobs-unified-top-card__job-title h1") || txt("h1") ||
+      (tabParts.length >= 3 ? tabParts[0].trim() : "");
     const company =
       txt(".job-details-jobs-unified-top-card__company-name") ||
+      (tabParts.length >= 3 ? tabParts[1].trim() : "") ||
       (document.querySelector('main a[href*="/company/"]') as HTMLElement | null)?.innerText?.trim() || "";
     const topCard =
       txt(".job-details-jobs-unified-top-card__primary-description-container") ||
@@ -152,6 +157,11 @@ export async function discoverLinkedIn(ctx: BrowserContext, settings: Settings, 
         }
         if (start === 0) logEvent(`No job cards recognised on ${page.url()} (screenshot ${await screenshot(page, "no-cards")})`, null, "warn");
         break;
+      }
+      // The new AI search page shows ~25 cards; finding only 1-2 ids means the card markup changed.
+      if (start === 0 && ids.length <= 2 && kvGet<string>("linkedin:htmlDump", "") !== today) {
+        kvSet("linkedin:htmlDump", today);
+        logEvent(`Only ${ids.length} job id(s) found on ${src.label}; saved page copy ${await saveHtml(page, "few-cards")} for diagnosis`, null, "warn");
       }
       let freshOnPage = 0;
       for (const id of ids) {

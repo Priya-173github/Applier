@@ -1,4 +1,5 @@
 import { chromium, type BrowserContext, type Page } from "playwright";
+import fs from "node:fs";
 import path from "node:path";
 import { DATA_DIR, SHOTS_DIR } from "../lib/db";
 
@@ -29,6 +30,14 @@ export const pause = (min = 600, max = 1600) => sleep(rand(min, max));
 export async function screenshot(page: Page, name: string): Promise<string> {
   const file = `${Date.now()}-${name.replace(/[^a-z0-9-]/gi, "_").slice(0, 40)}.png`;
   await page.screenshot({ path: path.join(SHOTS_DIR, file) }).catch(() => {});
+  return file;
+}
+
+/** Save the page's HTML next to the screenshots so a layout change can be studied offline. */
+export async function saveHtml(page: Page, name: string): Promise<string> {
+  const file = `${Date.now()}-${name.replace(/[^a-z0-9-]/gi, "_").slice(0, 40)}.html`;
+  const html = await page.content().catch(() => "");
+  if (html) fs.writeFileSync(path.join(SHOTS_DIR, file), html);
   return file;
 }
 
