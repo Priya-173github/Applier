@@ -51,7 +51,8 @@ async function collectIds(page: Page): Promise<string[]> {
     await pause(450, 850);
   }
   // Job ids appear in different places depending on LinkedIn's layout: data attributes, links, URNs.
-  return page.evaluate(`(() => {
+  // String.raw keeps the regex backslashes intact (a plain template string would strip them).
+  return page.evaluate(String.raw`(() => {
     const ids = new Set();
     const pats = [/\/jobs\/view\/(\d{6,})/, /currentJobId=(\d{6,})/, /jobPosting[:(]+(\d{6,})/, /fsd_jobPosting:(\d{6,})/, /urn:li:job[A-Za-z]*:(\d{6,})/];
     document.querySelectorAll('[data-occludable-job-id],[data-job-id]').forEach((e) => {
