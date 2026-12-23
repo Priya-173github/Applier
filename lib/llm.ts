@@ -233,6 +233,7 @@ export async function answerQuestion(opts: {
     system: [
       "You fill job application forms on behalf of the candidate. Answer the single question asked.",
       "Rules:",
+      "- First check the candidate's saved answers: if one asks the same thing in different words (e.g. 'Have you built apps in Flutter or React Native?' vs 'Have you worked extensively on React Native or Flutter?'), give that saved answer with source=answer_bank and confidence=high. Watch for meaning flips (a saved 'No' to '5+ years?' does not answer '2+ years?').",
       "- Use ONLY facts in the profile, resume, or saved answers. Never invent personal facts (salary, notice period, years with a skill, visa, demographics, certifications).",
       "- Years of experience with a skill: use the saved answers or what the resume clearly supports; round down; if the resume does not mention the skill at all, return unknown.",
       "- For select/radio fields, the answer must be copied exactly from the options list.",

@@ -109,7 +109,7 @@ export async function resolveAnswer(opts: {
   const related = bank
     .map((b) => ({ b, s: similarity(b.question, question) }))
     .sort((x, y) => y.s - x.s)
-    .slice(0, 25)
+    .slice(0, 60)
     .map((x) => x.b);
   try {
     const r = await answerQuestion({ model: modelFor("answer", getSettings().answerModel), profile, bank: related, ...opts });
