@@ -2,7 +2,7 @@ import type { Locator, Page } from "playwright";
 import { getProfile, getSettings } from "../../lib/config";
 import { logEvent, run } from "../../lib/db";
 import { modelFor, writeCompanyInterest } from "../../lib/llm";
-import { pause, saveHtml, screenshot, typingDelay } from "../browser";
+import { pause, safeClick, saveHtml, screenshot, typingDelay } from "../browser";
 import { fillStep, type ApplyResult, type Unknown } from "../linkedin/easyApply";
 import { readWellfoundJob, wellfoundReady } from "./discover";
 
@@ -47,7 +47,7 @@ export async function applyWellfound(page: Page, job: WfJob): Promise<ApplyResul
   if (!(await applyBtn.isVisible({ timeout: 5000 }).catch(() => false))) {
     return { status: "skipped", reason: j.external ? "Applies on company site" : "No Apply button", answers };
   }
-  await applyBtn.click();
+  await safeClick(applyBtn);
   await pause(1500, 2500);
   if (!(await wellfoundReady(page))) return { status: "failed", reason: "Wellfound login or security check needed", answers };
 
@@ -108,7 +108,7 @@ export async function applyWellfound(page: Page, job: WfJob): Promise<ApplyResul
     return { status: "failed", reason: "Could not find the Send application button", answers, screenshot: shot };
   }
   await pause(600, 1200);
-  await submit.click();
+  await safeClick(submit);
 
   let done = false;
   for (let i = 0; i < 16 && !done; i++) {

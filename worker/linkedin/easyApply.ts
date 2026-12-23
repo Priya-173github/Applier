@@ -3,7 +3,7 @@ import type { Locator, Page } from "playwright";
 import { resolveAnswer } from "../../lib/answers";
 import { getProfile } from "../../lib/config";
 import { logEvent, run } from "../../lib/db";
-import { pause, saveHtml, screenshot, typingDelay } from "../browser";
+import { pause, safeClick, saveHtml, screenshot, typingDelay } from "../browser";
 import { ensureLoggedIn } from "./session";
 
 export interface ApplyResult {
@@ -254,7 +254,7 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
   const main = page.locator("main");
   const button = main.getByRole("button", { name: /easy apply/i }).or(main.getByRole("link", { name: /easy apply/i })).first();
   if (!(await button.isVisible({ timeout: 5000 }).catch(() => false))) return { status: "skipped", reason: "No Easy Apply button", answers };
-  await button.click();
+  await safeClick(button);
   await pause(2000, 3000);
 
   if (/reached the (daily )?(easy apply )?(application )?limit|limit daily submissions/i.test(await page.locator("body").innerText())) {
@@ -316,7 +316,7 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
 
     if (await submit.isVisible().catch(() => false)) {
       await pause(800, 1600);
-      await submit.click();
+      await safeClick(submit);
       await pause(2500, 4000);
       const done = await sentShown(page, 8000);
       const shot = await screenshot(page, `applied-${job.id}`);
@@ -325,8 +325,8 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
         ? { status: "applied", answers, screenshot: shot }
         : { status: "failed", reason: "Submitted but no confirmation seen", answers, screenshot: shot };
     }
-    if (await review.isVisible().catch(() => false)) await review.click();
-    else if (await next.isVisible().catch(() => false)) await next.click();
+    if (await review.isVisible().catch(() => false)) await safeClick(review);
+    else if (await next.isVisible().catch(() => false)) await safeClick(next);
     else if (await sentShown(page, 3000)) {
       // The last click already submitted (LinkedIn's final button wording varies).
       const shot = await screenshot(page, `applied-${job.id}`);

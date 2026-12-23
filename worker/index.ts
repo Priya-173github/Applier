@@ -10,7 +10,7 @@ import type { BrowserContext, Page } from "playwright";
 import { all, appliedToday, get, kvGet, kvSet, logEvent, run } from "../lib/db";
 import { getProfile, getSettings, setWorkerStatus, type Platform, type Settings } from "../lib/config";
 import { modelFor, scoreJob } from "../lib/llm";
-import { openBrowser, rand, setFastMode, sleep } from "./browser";
+import { openBrowser, rand, saveHtml, screenshot, setFastMode, sleep } from "./browser";
 import { discoverLinkedIn } from "./linkedin/discover";
 import { checkInbox, gmailConfigured } from "../lib/inbox";
 import { easyApply } from "./linkedin/easyApply";
@@ -179,7 +179,11 @@ async function tick(platform: Platform): Promise<number> {
     try {
       result = platform === "wellfound" ? await applyWellfound(page, job) : await easyApply(page, job);
     } catch (e) {
-      result = { status: "failed" as const, reason: (e as Error).message.split("\n")[0], answers: [] };
+      // Unexpected error: keep a screenshot and page copy so it can be diagnosed.
+      const shot = await screenshot(page, `error-${job.id}`).catch(() => undefined);
+      const html = await saveHtml(page, `error-${job.id}`).catch(() => "");
+      logEvent(`${name} error on ${job.title}: ${(e as Error).message.split("\n")[0]} (page copy ${html})`, job.id, "warn");
+      result = { status: "failed" as const, reason: (e as Error).message.split("\n")[0], answers: [], screenshot: shot };
     }
     if (result.status === "limit_reached") {
       kvSet(`limit:${platform}`, today());

@@ -39,6 +39,20 @@ export async function screenshot(page: Page, name: string): Promise<string> {
   return file;
 }
 
+/**
+ * Click that doesn't hang for 30 s when something covers the target (a pop-up, an overlay):
+ * try normally, then close what's on top with Escape and click directly.
+ */
+export async function safeClick(target: import("playwright").Locator): Promise<void> {
+  try {
+    await target.click({ timeout: 8000 });
+  } catch {
+    await target.page().keyboard.press("Escape").catch(() => {});
+    await pause(300, 600);
+    await target.click({ timeout: 5000, force: true });
+  }
+}
+
 /** Save the page's HTML next to the screenshots so a layout change can be studied offline. */
 export async function saveHtml(page: Page, name: string): Promise<string> {
   const file = `${Date.now()}-${name.replace(/[^a-z0-9-]/gi, "_").slice(0, 40)}.html`;
