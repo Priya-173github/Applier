@@ -40,10 +40,11 @@ function fromProfile(q: string, p: Profile): string | null {
   if (has("linkedin")) return p.linkedinUrl || null;
   if (has("github")) return p.githubUrl || null;
   if (has("portfolio") || has("website")) return p.portfolioUrl || null;
-  if (has("notice period")) return String(p.noticePeriodDays);
+  if (has("notice period")) return p.noticePeriodDays == null ? null : String(p.noticePeriodDays);
   if (has("current ctc") || has("current salary") || has("current annual")) return p.currentCtc || null;
   if (has("expected ctc") || has("expected salary") || has("salary expectation")) return p.expectedCtc || null;
-  if ((has("total") && has("experience")) || n === "years of experience" || has("total years")) return String(p.totalExperienceYears);
+  if ((has("total") && has("experience")) || n === "years of experience" || has("total years"))
+    return p.totalExperienceYears ? String(Math.floor(p.totalExperienceYears)) : null; // forms usually want whole years
   if (has("city") || n === "location" || has("current location")) return p.city || null;
   return null;
 }

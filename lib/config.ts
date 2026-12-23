@@ -60,8 +60,9 @@ export interface Profile {
   currentCompany: string;
   currentCtc: string;
   expectedCtc: string;
-  noticePeriodDays: number;
-  willingToRelocate: boolean;
+  noticePeriodDays: number | null;
+  /** "yes" | "no" | "" (unknown) */
+  willingToRelocate: string;
   workAuthorization: string;
   needsSponsorship: boolean;
   highestEducation: string;
@@ -77,7 +78,7 @@ export const DEFAULT_PROFILE: Profile = {
   firstName: "", lastName: "", email: "", phone: "", phoneCountryCode: "+91",
   city: "", country: "India", linkedinUrl: "", githubUrl: "", portfolioUrl: "",
   totalExperienceYears: 0, currentTitle: "", currentCompany: "",
-  currentCtc: "", expectedCtc: "", noticePeriodDays: 30, willingToRelocate: true,
+  currentCtc: "", expectedCtc: "", noticePeriodDays: null, willingToRelocate: "",
   workAuthorization: "Authorized to work in India", needsSponsorship: false,
   highestEducation: "", facts: "", resumeText: "", resumePath: "",
 };

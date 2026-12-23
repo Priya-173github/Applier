@@ -28,10 +28,11 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
               <div key={k}><label>{l}</label><input name={k} defaultValue={p[k]} /></div>
             ))}
             <div><label>Total experience (years)</label><input name="totalExperienceYears" type="number" step="0.5" defaultValue={p.totalExperienceYears} /></div>
-            <div><label>Notice period (days)</label><input name="noticePeriodDays" type="number" defaultValue={p.noticePeriodDays} /></div>
+            <div><label>Notice period (days)</label><input name="noticePeriodDays" type="number" defaultValue={p.noticePeriodDays ?? ""} placeholder="e.g. 30" /></div>
+            <div><label>Willing to relocate?</label>
+              <select name="willingToRelocate" defaultValue={p.willingToRelocate}><option value="">Not set</option><option value="yes">Yes</option><option value="no">No</option></select></div>
           </div>
           <div className="chips" style={{ marginTop: 12 }}>
-            <label><input type="checkbox" name="willingToRelocate" defaultChecked={p.willingToRelocate} /> Willing to relocate</label>
             <label><input type="checkbox" name="needsSponsorship" defaultChecked={p.needsSponsorship} /> Needs visa sponsorship</label>
           </div>
         </div>

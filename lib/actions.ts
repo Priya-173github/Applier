@@ -139,8 +139,8 @@ export async function updateProfile(form: FormData) {
   const p: Record<string, unknown> = {};
   for (const k of keys) p[k] = str(form, k);
   p.totalExperienceYears = num(form, "totalExperienceYears");
-  p.noticePeriodDays = num(form, "noticePeriodDays");
-  p.willingToRelocate = form.get("willingToRelocate") === "on";
+  p.noticePeriodDays = str(form, "noticePeriodDays") === "" ? null : num(form, "noticePeriodDays");
+  p.willingToRelocate = str(form, "willingToRelocate");
   p.needsSponsorship = form.get("needsSponsorship") === "on";
 
   const file = form.get("resume");
