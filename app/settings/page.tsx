@@ -1,6 +1,8 @@
 import { getSettings } from "@/lib/config";
 import { updateSettings } from "@/lib/actions";
 import { modelFor, provider } from "@/lib/llm";
+import PageHead from "@/components/PageHead";
+
 
 export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ saved?: string }> }) {
   const { saved } = await searchParams;
@@ -8,11 +10,11 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
   const searches = s.searches.map((x) => [x.keywords, x.location, x.remoteOnly ? "remote" : ""].filter((v, i) => v || i < 2).join(" | ")).join("\n");
   return (
     <>
-      <h1>Settings</h1>
-      {saved && <div className="card" style={{ borderColor: "var(--ok)", marginBottom: 12 }}>Saved. The agent picks this up within a few seconds.</div>}
+      <PageHead title="Settings" sub="Daily target, what to search for, and how fast to go." />
+      {saved && <div className="banner ok">Saved. The agent picks this up within a few seconds.</div>}
       <form action={updateSettings}>
         <div className="card">
-          <h2 style={{ marginTop: 0 }}>Daily target</h2>
+          <h3>Daily target</h3>
           <div className="row">
             <div><label>Applications per day (total)</label>
               <select name="dailyTarget" defaultValue={String(s.dailyTarget)}>
@@ -28,8 +30,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           </div>
         </div>
 
-        <div className="card" style={{ marginTop: 12 }}>
-          <h2 style={{ marginTop: 0 }}>Early apply</h2>
+        <div className="card" style={{ marginTop: 18 }}>
+          <h3>Early apply</h3>
           <div className="chips"><label><input type="checkbox" name="earlyEnabled" defaultChecked={s.earlyApply.enabled} /> Prefer fresh jobs with few applicants</label></div>
           <div className="row">
             <div><label>Only jobs posted within (hours)</label><input name="maxPostedHours" type="number" defaultValue={s.earlyApply.maxPostedHours} /></div>
@@ -37,10 +39,10 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           </div>
         </div>
 
-        <div className="card" style={{ marginTop: 12 }}>
-          <h2 style={{ marginTop: 0 }}>What to search</h2>
+        <div className="card" style={{ marginTop: 18 }}>
+          <h3>What to search</h3>
           <label>One search per line: keywords | location | remote (optional)</label>
-          <textarea name="searches" defaultValue={searches} placeholder={"Backend Engineer | Bengaluru\nNode.js Developer | India | remote"} />
+          <textarea name="searches" style={{ minHeight: 260 }} defaultValue={searches} placeholder={"Backend Engineer | Bengaluru\nNode.js Developer | India | remote"} />
           <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="easyApplyOnly" defaultChecked={s.easyApplyOnly} /> Easy Apply only (external company sites come in a later phase)</label></div>
           <div className="row">
             <div><label>Exclude companies (comma or new line)</label><textarea name="excludeCompanies" defaultValue={s.excludeCompanies.join("\n")} /></div>
@@ -48,8 +50,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           </div>
         </div>
 
-        <div className="card" style={{ marginTop: 12 }}>
-          <h2 style={{ marginTop: 0 }}>Pacing</h2>
+        <div className="card" style={{ marginTop: 18 }}>
+          <h3>Pacing</h3>
           <div className="row">
             <div><label>Work from (hour, 0-23)</label><input name="workStart" type="number" min={0} max={23} defaultValue={s.workHours.start} /></div>
             <div><label>Until (hour, 1-24)</label><input name="workEnd" type="number" min={1} max={24} defaultValue={s.workHours.end} /></div>
@@ -59,8 +61,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="headless" defaultChecked={s.headless} /> Hide the browser window (headless; more likely to be flagged)</label></div>
         </div>
 
-        <div className="card" style={{ marginTop: 12 }}>
-          <h2 style={{ marginTop: 0 }}>Models</h2>
+        <div className="card" style={{ marginTop: 18 }}>
+          <h3>Models</h3>
           <p className="small muted">
             Provider: <b>{provider()}</b> (set in .env.local). In use: scoring <b>{modelFor("scoring", s.scoringModel)}</b>, answers{" "}
             <b>{modelFor("answer", s.answerModel)}</b>. A model name for the other provider is ignored.

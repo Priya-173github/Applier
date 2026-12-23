@@ -1,5 +1,7 @@
 import { all } from "@/lib/db";
 import { deleteAnswer, upsertAnswer } from "@/lib/actions";
+import PageHead from "@/components/PageHead";
+
 
 export default async function Answers({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
   const { q = "" } = await searchParams;
@@ -9,20 +11,19 @@ export default async function Answers({ searchParams }: { searchParams: Promise<
   );
   return (
     <>
-      <h1>Answer bank</h1>
-      <p className="muted small" style={{ marginTop: -8 }}>
-        Saved answers are used before anything else. Similar wording matches too (e.g. “How many years of React experience?”).
-      </p>
+      <PageHead title="Answer bank" sub={`${rows.length} saved answers, used before anything else. Similar wording matches too.`} />
+      <div className="stack">
       <form action={upsertAnswer} className="card">
+        <h3>Add an answer</h3>
         <div className="row">
           <div><label>Question</label><input name="question" required placeholder="How many years of experience do you have with React?" /></div>
           <div><label>Answer</label><input name="answer" required placeholder="3" /></div>
         </div>
         <div className="actions"><button>Add</button></div>
       </form>
-      <form style={{ margin: "14px 0" }}><input name="q" defaultValue={q} placeholder="Search answers" /></form>
+      <form style={{ maxWidth: 420 }}><input name="q" defaultValue={q} placeholder="Search answers" /></form>
       {rows.map((r) => (
-        <div key={r.id} className="card" style={{ marginBottom: 8 }}>
+        <div key={r.id} className="card">
           <form action={upsertAnswer}>
             <input type="hidden" name="id" value={r.id} />
             <div className="row">
@@ -36,6 +37,7 @@ export default async function Answers({ searchParams }: { searchParams: Promise<
           </form>
         </div>
       ))}
+      </div>
     </>
   );
 }

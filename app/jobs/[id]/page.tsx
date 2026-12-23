@@ -1,6 +1,8 @@
 import { notFound } from "next/navigation";
 import { all, get } from "@/lib/db";
 import { setJobStatus } from "@/lib/actions";
+import PageHead from "@/components/PageHead";
+
 
 export default async function JobPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -12,13 +14,14 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
 
   return (
     <>
-      <h1>{j.title}</h1>
-      <p className="muted" style={{ marginTop: -10 }}>
-        {j.company} · {j.location} · {j.platform} · <a href={j.url} target="_blank">open posting ↗</a>
-      </p>
+      <PageHead title={j.title || "Job"} sub={`${j.company} · ${j.location} · ${j.platform}`} />
+      <div className="stack">
       <div className="card">
+        <div className="hero-meta"><span>Status</span><a href={j.url} target="_blank">Open posting ↗</a></div>
+        <div style={{ marginTop: 10 }}>
         <span className={`pill ${j.status}`}>{j.status.replace("_", " ")}</span> {j.reason && <span className="muted small">{j.reason}</span>}
-        {j.applied_at && <div className="small muted">Applied {new Date(j.applied_at + "Z").toLocaleString()}</div>}
+        </div>
+        {j.applied_at && <div className="small muted" style={{ marginTop: 6 }}>Applied {new Date(j.applied_at + "Z").toLocaleString()}</div>}
         <form action={setJobStatus} className="actions">
           <input type="hidden" name="id" value={j.id} />
           {["queued", "interview", "rejected", "skipped"].map((s) => (
@@ -29,14 +32,15 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
 
       {score && (
         <>
-          <h2>Match {j.score}%</h2>
           <div className="card">
-            <div className="grid">
+            <div className="hero-meta"><span>Match breakdown</span><span className={`pill ${j.score >= 60 ? "good" : ""}`}>{j.score}% match</span></div>
+            <h2 className="hero" style={{ fontSize: 24 }}>{score.summary}</h2>
+            <div className="grid" style={{ marginTop: 14 }}>
               {["skills", "experience", "location", "seniority"].map((k) => (
-                <div key={k} className="stat"><div className="n" style={{ fontSize: 20 }}>{Math.round(score[k])}</div><div className="l">{k}</div></div>
+                <div key={k} className="tile"><div><div className="l" style={{ textTransform: "capitalize" }}>{k}</div><div className="n">{Math.round(score[k])}</div>
+                  <div className="progress" style={{ marginTop: 6, width: 110 }}><div style={{ width: `${Math.round(score[k])}%` }} /></div></div></div>
               ))}
             </div>
-            <p>{score.summary}</p>
             {score.red_flags?.length > 0 && <p className="small" style={{ color: "var(--warn)" }}>⚠ {score.red_flags.join(" · ")}</p>}
           </div>
         </>
@@ -44,28 +48,26 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
 
       {answers.length > 0 && (
         <>
-          <h2>Answers submitted</h2>
-          <div className="card"><table><tbody>
+          <div className="card"><h3>Answers submitted <small>{answers.length}</small></h3><table><tbody>
             {answers.map((a, i) => (
-              <tr key={i}><td>{a.question}</td><td><b>{a.answer}</b></td><td className="small muted">{a.source}</td></tr>
+              <tr key={i}><td>{a.question}</td><td><b>{a.answer}</b></td><td><span className="pill">{a.source.replace("_", " ")}</span></td></tr>
             ))}
           </tbody></table></div>
         </>
       )}
 
-      {j.screenshot && (<><h2>Screenshot</h2><img className="shot" src={`/shots/${j.screenshot}`} alt="" /></>)}
+      {j.screenshot && (<div className="card"><h3>Screenshot</h3><img className="shot" src={`/shots/${j.screenshot}`} alt="" /></div>)}
 
-      <h2>Description</h2>
-      <pre>{j.description}</pre>
+      <div className="card"><h3>Job description</h3><pre>{j.description}</pre></div>
 
       {events.length > 0 && (
         <>
-          <h2>History</h2>
-          <div className="card log">
-            {events.map((e) => (<div key={e.id} className={e.level}><span className="muted">{new Date(e.created_at + "Z").toLocaleString()}</span> {e.message}</div>))}
-          </div>
+          <div className="card"><h3>History</h3><div className="log">
+            {events.map((e) => (<div key={e.id} className={e.level}><time style={{ width: 150 }}>{new Date(e.created_at + "Z").toLocaleString()}</time><span>{e.message}</span></div>))}
+          </div></div>
         </>
       )}
+      </div>
     </>
   );
 }
