@@ -32,20 +32,30 @@ export function matchOption(value: string, options: string[]): string | null {
 function fromProfile(q: string, p: Profile): string | null {
   const n = normalize(q);
   const has = (...w: string[]) => w.every((x) => n.includes(x));
+  // Contact details only for short "what is your X" fields, never for questions about experience or skills
+  // ("Hands-on experience in mobile app development" must not get the phone number).
+  const aboutWork = /\b(experience|years?|worked|work(ing)? (on|with)|develop|built|build|knowledge|familiar|skills?|hands on|proficien|comfortable|willing|relocat|used)\b/.test(n);
+  const contactField = !aboutWork && (n.split(" ").length <= 8 || /\b(url|link|profile|number|address|handle)\b/.test(n));
+  if (!contactField) return fromProfileWork(n, p, has);
   if (has("first name")) return p.firstName || null;
   if (has("last name") || has("surname")) return p.lastName || null;
   if (has("full name") || n === "name") return `${p.firstName} ${p.lastName}`.trim() || null;
   if (has("email")) return p.email || null;
-  if ((has("mobile") || has("phone")) && !has("country")) return p.phone || null;
+  if (/\b(mobile|phone|contact)( number| no)?\b/.test(n) && !has("country")) return p.phone || null;
   if (has("linkedin")) return p.linkedinUrl || null;
   if (has("github")) return p.githubUrl || null;
   if (has("portfolio") || has("website")) return p.portfolioUrl || null;
+  if (has("city") || n === "location" || has("current location")) return p.city || null;
+  return fromProfileWork(n, p, has);
+}
+
+/** Profile answers that are safe for longer questions (notice period, CTC, total experience). */
+function fromProfileWork(n: string, p: Profile, has: (...w: string[]) => boolean): string | null {
   if (has("notice period")) return p.noticePeriodDays == null ? null : String(p.noticePeriodDays);
   if (has("current ctc") || has("current salary") || has("current annual")) return p.currentCtc || null;
   if (has("expected ctc") || has("expected salary") || has("salary expectation")) return p.expectedCtc || null;
   if ((has("total") && has("experience")) || n === "years of experience" || has("total years"))
     return p.totalExperienceYears ? String(Math.floor(p.totalExperienceYears)) : null; // forms usually want whole years
-  if (has("city") || n === "location" || has("current location")) return p.city || null;
   return null;
 }
 
