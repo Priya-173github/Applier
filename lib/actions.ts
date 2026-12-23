@@ -109,6 +109,11 @@ export async function updateSettings(form: FormData) {
     entryLevelOnly: form.get("entryLevelOnly") === "on",
     maxYearsRequired: Math.max(0, num(form, "maxYearsRequired", 3)),
     fastMode: form.get("fastMode") === "on",
+    wellfound: {
+      minSalaryInr: Math.max(0, num(form, "wfMinSalary", cur.wellfound?.minSalaryInr ?? 1_000_000)),
+      jobTypes: (str(form, "wfJobTypes") || "full time, cofounder").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean),
+      minCompanySize: Math.max(0, num(form, "wfMinSize", cur.wellfound?.minCompanySize ?? 51)),
+    },
     workHours: { start: num(form, "workStart", 9), end: num(form, "workEnd", 22) },
     delaySeconds: { min: num(form, "delayMin", 40), max: Math.max(num(form, "delayMin", 40) + 1, num(form, "delayMax", 110)) },
     headless: form.get("headless") === "on",

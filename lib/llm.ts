@@ -249,6 +249,39 @@ export async function answerQuestion(opts: {
   });
 }
 
+// ---------- "What interests you about this company?" ----------
+
+const InterestSchema = z.object({ answer: z.string().describe("The text to paste into the form") });
+
+/** A short, specific note tying the company's own description to the candidate's real experience. */
+export async function writeCompanyInterest(opts: {
+  model: string;
+  profile: Profile;
+  job: { title: string; company: string; description: string };
+  about: string;
+  question: string;
+}): Promise<string> {
+  const r = await jsonCall({
+    model: opts.model,
+    schema: InterestSchema,
+    effort: "low",
+    system: [
+      "You write the candidate's answer to a job application question about why they want to work at this company.",
+      "- 70 to 120 words, first person, plain and warm, no greeting, no sign-off, no bullet points.",
+      "- Refer to one or two concrete things from the company description (product, mission, users, stage), not generic praise.",
+      "- Connect them to real experience from the resume (projects, stack, users served). Never invent skills, numbers or experience.",
+      "- No clichés like 'I am thrilled' or 'perfect fit'.",
+    ].join("\n"),
+    user: [
+      profileBlock(opts.profile),
+      `## Job\n${opts.job.title} at ${opts.job.company}\n\n${opts.job.description.slice(0, 5000)}`,
+      `## About the company (from their page)\n${opts.about.slice(0, 4000) || "(not shown)"}`,
+      `## Question\n${opts.question}`,
+    ].join("\n\n"),
+  });
+  return r.answer.trim();
+}
+
 // ---------- Email classification ----------
 
 const EmailSchema = z.object({

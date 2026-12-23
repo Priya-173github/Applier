@@ -13,13 +13,13 @@ export interface ApplyResult {
   screenshot?: string;
 }
 
-interface Unknown {
+export interface Unknown {
   question: string;
   fieldType: string;
   options: string[];
 }
 
-type Job = { id: number; external_id: string; title: string; company: string };
+export type Job = { id: number; external_id: string; title: string; company: string };
 
 const clean = (s: string) => {
   // LinkedIn renders labels twice (visible + screen-reader). Keep the first line, drop the "*".
@@ -77,7 +77,8 @@ async function pickResume(form: Locator, answers: ApplyResult["answers"]) {
   }
 }
 
-async function fillStep(page: Page, modal: Locator, job: Job, answers: ApplyResult["answers"], unknowns: Unknown[]) {
+/** Fill every field in `modal` it can answer; required ones it can't go to `unknowns`. Also used by other platforms. */
+export async function fillStep(page: Page, modal: Locator, job: Job, answers: ApplyResult["answers"], unknowns: Unknown[]) {
   const jobInfo = { title: job.title, company: job.company };
   const ask = async (question: string, fieldType: string, options: string[], required: boolean) => {
     const r = await resolveAnswer({ question, fieldType, options, job: jobInfo });

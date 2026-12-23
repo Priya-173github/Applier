@@ -14,9 +14,11 @@ import { openBrowser, rand, setFastMode, sleep } from "./browser";
 import { discoverLinkedIn } from "./linkedin/discover";
 import { checkInbox, gmailConfigured } from "../lib/inbox";
 import { easyApply } from "./linkedin/easyApply";
+import { discoverWellfound } from "./wellfound/discover";
+import { applyWellfound } from "./wellfound/apply";
 
 /** Platforms with a working agent. Others in platformSplit are ignored until built. */
-const BUILT: Platform[] = ["linkedin"];
+const BUILT: Platform[] = ["linkedin", "wellfound"];
 const today = () => new Date().toLocaleDateString("en-CA");
 
 function targetFor(platform: Platform, s: Settings) {
@@ -54,8 +56,8 @@ async function scorePending(s: Settings) {
 
 function nextJob(platform: Platform) {
   // Higher score first, boosted for fresh postings with few applicants ("early apply").
-  return get<{ id: number; external_id: string; title: string; company: string; attempts: number }>(
-    `SELECT id, external_id, title, company, attempts FROM jobs
+  return get<{ id: number; external_id: string; url: string; title: string; company: string; attempts: number }>(
+    `SELECT id, external_id, url, title, company, attempts FROM jobs
       WHERE platform = ? AND status = 'queued'
       ORDER BY score
         * (CASE WHEN posted_hours IS NOT NULL AND posted_hours <= 24 THEN 1.15 ELSE 1 END)
@@ -115,47 +117,55 @@ async function tick(): Promise<number> {
     return 5 * 60_000;
   }
 
-  const platform: Platform = "linkedin";
-  const target = targetFor(platform, s);
-  const done = appliedToday(platform);
-  if (done >= target) {
-    setWorkerStatus("done", `Today's target reached: ${done}/${target}`);
-    return 5 * 60_000;
+  // Pick the platform furthest behind its share of today's target (skip ones resting or limited).
+  const open = BUILT.map((p) => ({ p, target: targetFor(p, s), done: appliedToday(p) }))
+    .filter((x) => x.target > 0 && x.done < x.target && kvGet(`limit:${x.p}`, "") !== today() && kvGet(`rest:${x.p}`, 0) < Date.now())
+    .sort((a, b) => a.done / a.target - b.done / b.target);
+  if (!open.length) {
+    const total = BUILT.reduce((n, p) => n + appliedToday(p), 0);
+    const anyResting = BUILT.some((p) => targetFor(p, s) > 0 && appliedToday(p) < targetFor(p, s) && kvGet(`limit:${p}`, "") !== today());
+    if (!anyResting) {
+      setWorkerStatus("done", `Today's target reached: ${total}/${s.dailyTarget}`);
+      return 5 * 60_000;
+    }
+    setWorkerStatus("idle", "No new matching jobs right now; searching again shortly");
+    return (s.fastMode ? 1 : 5) * 60_000;
   }
-  if (kvGet("limit:linkedin", "") === today()) {
-    setWorkerStatus("done", "LinkedIn's own daily Easy Apply limit was reached; resuming tomorrow");
-    return 15 * 60_000;
-  }
+  const { p: platform, target, done } = open[0];
+  const name = platform === "wellfound" ? "Wellfound" : "LinkedIn";
 
   await scorePending(s);
   let job = nextJob(platform);
   if (!job) {
-    setWorkerStatus("discovering", "Searching LinkedIn for new jobs");
+    setWorkerStatus("discovering", `Searching ${name} for new jobs`);
     const ctx = await browser(s);
     // Small batches: find a few jobs, apply, then find more (the first application starts sooner).
-    const added = await discoverLinkedIn(ctx, s, Math.min(8, Math.max(3, (target - done) * 2)));
-    logEvent(`Discovery found ${added} new job(s)`);
+    const want = Math.min(8, Math.max(3, (target - done) * 2));
+    const added = platform === "wellfound" ? await discoverWellfound(ctx, s, want) : await discoverLinkedIn(ctx, s, want);
+    logEvent(`${name}: discovery found ${added} new job(s)`);
     await scorePending(s);
     job = nextJob(platform);
     if (!job) {
+      // Let this platform rest; the other one gets a turn.
       const mins = s.fastMode ? 2 : 20;
-      setWorkerStatus("idle", `No new matching jobs right now; searching again in ${mins} min`);
-      return mins * 60_000;
+      kvSet(`rest:${platform}`, Date.now() + mins * 60_000);
+      setWorkerStatus("idle", `No new matching ${name} jobs; trying again in ${mins} min`);
+      return 1000;
     }
   }
 
-  setWorkerStatus("applying", `${job.title} @ ${job.company} (${done}/${target} today)`);
+  setWorkerStatus("applying", `${name}: ${job.title} @ ${job.company} (${done}/${target} today)`);
   run("UPDATE jobs SET status = 'applying', attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?", job.id);
   const page = (await browser(s)).pages()[0] ?? (await (await browser(s)).newPage());
   let result;
   try {
-    result = await easyApply(page, job);
+    result = platform === "wellfound" ? await applyWellfound(page, job) : await easyApply(page, job);
   } catch (e) {
     result = { status: "failed" as const, reason: (e as Error).message.split("\n")[0], answers: [] };
   }
 
   if (result.status === "limit_reached") {
-    kvSet("limit:linkedin", today());
+    kvSet(`limit:${platform}`, today());
     run("UPDATE jobs SET status = 'queued' WHERE id = ?", job.id);
     logEvent(result.reason!, job.id, "warn");
     return 1000;
@@ -165,7 +175,7 @@ async function tick(): Promise<number> {
        applied_at = CASE WHEN ? = 'applied' THEN datetime('now') ELSE applied_at END, updated_at = datetime('now') WHERE id = ?`,
     result.status, result.reason ?? null, JSON.stringify(result.answers), result.screenshot ?? null, result.status, job.id,
   );
-  logEvent(`${result.status.toUpperCase()}: ${job.title} @ ${job.company}${result.reason ? ` - ${result.reason}` : ""}`, job.id,
+  logEvent(`${name} ${result.status.toUpperCase()}: ${job.title} @ ${job.company}${result.reason ? ` - ${result.reason}` : ""}`, job.id,
     result.status === "failed" ? "warn" : "info");
 
   const wait = rand(s.delaySeconds.min, s.delaySeconds.max) * 1000;

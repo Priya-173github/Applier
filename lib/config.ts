@@ -26,6 +26,8 @@ export interface Settings {
   entryLevelOnly: boolean;
   /** Skip (before scoring) jobs whose description asks for more than this many years. 0 = off. */
   maxYearsRequired: number;
+  /** Wellfound filters (checked by the agent on each job page). */
+  wellfound: { minSalaryInr: number; jobTypes: string[]; minCompanySize: number };
   /** Cap every pause at 1 s and type near-instantly. Faster, but LinkedIn is more likely to flag it. */
   fastMode: boolean;
   workHours: { start: number; end: number };
@@ -49,6 +51,7 @@ export const DEFAULT_SETTINGS: Settings = {
   entryLevelOnly: true,
   maxYearsRequired: 3,
   fastMode: false,
+  wellfound: { minSalaryInr: 1_000_000, jobTypes: ["full time", "cofounder"], minCompanySize: 51 },
   workHours: { start: 9, end: 22 },
   delaySeconds: { min: 40, max: 110 },
   headless: false,
