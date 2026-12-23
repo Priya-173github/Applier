@@ -22,7 +22,13 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
               </select></div>
             <div><label>Minimum match score (%)</label><input name="minScore" type="number" min={0} max={100} defaultValue={s.minScore} /></div>
           </div>
-          <label>Split between platforms (%). Only LinkedIn is built so far; it gets the whole target until the others are added.</label>
+          <label>Apply on</label>
+          <div className="chips" style={{ marginBottom: 12 }}>
+            {([["linkedin", "LinkedIn"], ["wellfound", "Wellfound"], ["hirist", "Hirist"]] as const).map(([p, name]) => (
+              <label key={p}><input type="checkbox" name={`on_${p}`} defaultChecked={(s.enabledPlatforms ?? ["linkedin", "wellfound", "hirist"]).includes(p)} /> {name}</label>
+            ))}
+          </div>
+          <label>Split between platforms (%). The daily target is shared among the ticked sites in these proportions (Indeed isn't built yet).</label>
           <div className="row">
             {(["linkedin", "indeed", "hirist", "wellfound"] as const).map((p) => (
               <div key={p}><label>{p}</label><input name={`split_${p}`} type="number" min={0} max={100} defaultValue={s.platformSplit[p]} /></div>

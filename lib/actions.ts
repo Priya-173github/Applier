@@ -99,6 +99,7 @@ export async function updateSettings(form: FormData) {
   saveSettings({
     dailyTarget: Math.max(1, num(form, "dailyTarget", cur.dailyTarget)),
     platformSplit: split,
+    enabledPlatforms: (["linkedin", "wellfound", "hirist"] as const).filter((p) => form.get(`on_${p}`) === "on"),
     minScore: num(form, "minScore", cur.minScore),
     earlyApply: { enabled: form.get("earlyEnabled") === "on", maxPostedHours: num(form, "maxPostedHours", 72), maxApplicants: num(form, "maxApplicants", 100) },
     easyApplyOnly: form.get("easyApplyOnly") === "on",

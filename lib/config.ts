@@ -13,6 +13,8 @@ export interface Settings {
   dailyTarget: number;
   /** Share of the daily target per platform, in percent. Platforms not built yet are ignored. */
   platformSplit: Record<Platform, number>;
+  /** Which sites the worker applies on (ticked in Settings). */
+  enabledPlatforms: Platform[];
   minScore: number;
   /** Prefer fresh jobs with few applicants. */
   earlyApply: { enabled: boolean; maxPostedHours: number; maxApplicants: number };
@@ -43,6 +45,7 @@ export const DEFAULT_SETTINGS: Settings = {
   paused: true,
   dailyTarget: 30,
   platformSplit: { linkedin: 100, indeed: 0, hirist: 0, wellfound: 0 },
+  enabledPlatforms: ["linkedin", "wellfound", "hirist"],
   minScore: 60,
   earlyApply: { enabled: true, maxPostedHours: 72, maxApplicants: 100 },
   easyApplyOnly: true,

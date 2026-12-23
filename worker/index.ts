@@ -21,10 +21,12 @@ import { applyHirist } from "./hirist/apply";
 
 /** Platforms with a working agent. Others in platformSplit are ignored until built. */
 const BUILT: Platform[] = ["linkedin", "wellfound", "hirist"];
+const isOn = (s: Settings, p: Platform) => (s.enabledPlatforms ?? BUILT).includes(p);
 const today = () => new Date().toLocaleDateString("en-CA");
 
 function targetFor(platform: Platform, s: Settings) {
-  const totalShare = BUILT.reduce((n, p) => n + (s.platformSplit[p] ?? 0), 0) || 1;
+  const on = BUILT.filter((p) => isOn(s, p));
+  const totalShare = on.reduce((n, p) => n + (s.platformSplit[p] ?? 0), 0) || 1;
   return Math.round((s.dailyTarget * (s.platformSplit[platform] ?? 0)) / totalShare);
 }
 
@@ -278,7 +280,11 @@ const platforms = only.length ? only : BUILT;
 logEvent(`Worker started (${platforms.join(" + ")}, taking turns)`);
 for (;;) {
   let wait = Infinity;
-  for (const p of platforms) wait = Math.min(wait, await turn(p));
+  // Unticked sites in Settings are skipped (takes effect without a restart).
+  const active = platforms.filter((p) => isOn(getSettings(), p));
+  if (!active.length) setWorkerStatus("idle", "no site ticked in Settings -> Apply on");
+  for (const p of active) wait = Math.min(wait, await turn(p));
+  if (!active.length) wait = 30_000;
   if (wait <= 0) continue;
   // Nothing to do anywhere right now. Wake early if settings change (e.g. un-paused from the phone).
   const before = JSON.stringify(getSettings());
