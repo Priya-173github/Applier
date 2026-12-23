@@ -110,8 +110,8 @@ export async function collectIds(page: Page): Promise<string[]> {
 
 const YEARS = String.raw`(\d{1,2})\s*(?:\+|plus)?\s*(?:(?:-|–|to)\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?)`;
 const YEARS_RE = [
-  new RegExp(YEARS + String.raw`[^.\n]{0,60}?experience`, "gi"),
-  new RegExp(String.raw`experience[^.\n]{0,40}?` + YEARS, "gi"),
+  new RegExp(YEARS + String.raw`[^.\n]{0,60}?(?:experience|exp\b)`, "gi"),
+  new RegExp(String.raw`(?:experience|exp\b)[^.\n]{0,40}?` + YEARS, "gi"),
   new RegExp(String.raw`(?:minimum|at least|min\.?)\s*(?:of\s*)?` + YEARS, "gi"),
 ];
 
