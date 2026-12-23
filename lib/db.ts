@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
 
-export const DATA_DIR = path.resolve(process.cwd(), ".data");
+export const DATA_DIR = path.resolve(process.env.APPLIER_DATA_DIR || path.join(process.cwd(), ".data"));
 export const SHOTS_DIR = path.join(DATA_DIR, "shots");
 fs.mkdirSync(SHOTS_DIR, { recursive: true });
 

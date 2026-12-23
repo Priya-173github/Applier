@@ -112,7 +112,7 @@ export default function Today() {
           </div>
 
           <section className="card">
-            <h3>Activity <small>live</small></h3>
+            <h3>Activity <Link href="/logs?tab=activity" className="small" style={{ fontWeight: 500 }}>View all logs →</Link></h3>
             <div className="log">
               {events.length === 0 && <span className="muted">No activity yet. Start the worker with npm run worker.</span>}
               {events.map((e) => (
