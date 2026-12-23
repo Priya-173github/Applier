@@ -44,6 +44,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           <label>One search per line: keywords | location | remote (optional)</label>
           <textarea name="searches" style={{ minHeight: 260 }} defaultValue={searches} placeholder={"Backend Engineer | Bengaluru\nNode.js Developer | India | remote"} />
           <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="generalFeeds" defaultChecked={s.generalFeeds} /> Start with LinkedIn's general feeds (Recommended for you, Easy Apply jobs)</label></div>
+          <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="fastMode" defaultChecked={s.fastMode} /> Fast mode: max 1 s between actions, near-instant typing (LinkedIn is more likely to flag this)</label></div>
           <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="entryLevelOnly" defaultChecked={s.entryLevelOnly} /> Only Entry level &amp; Associate jobs (LinkedIn experience filter)</label></div>
           <div style={{ marginTop: 10, maxWidth: 360 }}><label>Skip jobs asking for more than (years, 0 = off)</label><input name="maxYearsRequired" type="number" min={0} defaultValue={s.maxYearsRequired} /></div>
           <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="easyApplyOnly" defaultChecked={s.easyApplyOnly} /> Easy Apply only (external company sites come in a later phase)</label></div>

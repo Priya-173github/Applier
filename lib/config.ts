@@ -26,6 +26,8 @@ export interface Settings {
   entryLevelOnly: boolean;
   /** Skip (before scoring) jobs whose description asks for more than this many years. 0 = off. */
   maxYearsRequired: number;
+  /** Cap every pause at 1 s and type near-instantly. Faster, but LinkedIn is more likely to flag it. */
+  fastMode: boolean;
   workHours: { start: number; end: number };
   delaySeconds: { min: number; max: number };
   headless: boolean;
@@ -46,6 +48,7 @@ export const DEFAULT_SETTINGS: Settings = {
   excludeTitleKeywords: ["intern", "principal", "director"],
   entryLevelOnly: true,
   maxYearsRequired: 3,
+  fastMode: false,
   workHours: { start: 9, end: 22 },
   delaySeconds: { min: 40, max: 110 },
   headless: false,

@@ -24,8 +24,14 @@ export async function openBrowser(headless = false): Promise<BrowserContext> {
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const rand = (min: number, max: number) => Math.floor(min + Math.random() * (max - min));
-/** Short human-like pause. */
-export const pause = (min = 600, max = 1600) => sleep(rand(min, max));
+
+/** Fast mode (Settings): every pause is capped at 1 second and typing is near-instant. */
+let fast = false;
+export const setFastMode = (on: boolean) => { fast = on; };
+/** Short human-like pause (at most 1 s in fast mode). */
+export const pause = (min = 600, max = 1600) => sleep(fast ? Math.min(rand(min, max), 1000) : rand(min, max));
+/** Per-keystroke delay for typing. */
+export const typingDelay = () => (fast ? rand(5, 15) : rand(30, 90));
 
 export async function screenshot(page: Page, name: string): Promise<string> {
   const file = `${Date.now()}-${name.replace(/[^a-z0-9-]/gi, "_").slice(0, 40)}.png`;
@@ -45,5 +51,5 @@ export async function humanType(page: Page, selectorOrLocator: Parameters<Page["
   const loc = page.locator(selectorOrLocator);
   await loc.click();
   await loc.fill("");
-  await loc.pressSequentially(text, { delay: rand(30, 90) });
+  await loc.pressSequentially(text, { delay: typingDelay() });
 }

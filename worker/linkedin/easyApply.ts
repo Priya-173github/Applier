@@ -3,7 +3,7 @@ import type { Locator, Page } from "playwright";
 import { resolveAnswer } from "../../lib/answers";
 import { getProfile } from "../../lib/config";
 import { logEvent, run } from "../../lib/db";
-import { pause, rand, saveHtml, screenshot } from "../browser";
+import { pause, saveHtml, screenshot, typingDelay } from "../browser";
 import { ensureLoggedIn } from "./session";
 
 export interface ApplyResult {
@@ -116,7 +116,7 @@ async function fillStep(page: Page, modal: Locator, job: Job, answers: ApplyResu
     const value = await ask(label, type, [], required);
     if (value == null) continue;
     await el.click();
-    await el.pressSequentially(value, { delay: rand(25, 70) });
+    await el.pressSequentially(value, { delay: typingDelay() });
     // Typeahead fields (city, school...) need a suggestion picked.
     const suggestion = page.locator('[role="listbox"] [role="option"]').first();
     if (await suggestion.isVisible({ timeout: 1200 }).catch(() => false)) {

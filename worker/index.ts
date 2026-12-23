@@ -10,7 +10,7 @@ import type { BrowserContext } from "playwright";
 import { all, appliedToday, get, kvGet, kvSet, logEvent, run } from "../lib/db";
 import { getProfile, getSettings, setWorkerStatus, type Platform, type Settings } from "../lib/config";
 import { modelFor, scoreJob } from "../lib/llm";
-import { openBrowser, rand, sleep } from "./browser";
+import { openBrowser, rand, setFastMode, sleep } from "./browser";
 import { discoverLinkedIn } from "./linkedin/discover";
 import { checkInbox, gmailConfigured } from "../lib/inbox";
 import { easyApply } from "./linkedin/easyApply";
@@ -94,6 +94,7 @@ async function maybeCheckInbox() {
 async function tick(): Promise<number> {
   await maybeCheckInbox(); // runs even when paused, every 15 min
   const s = getSettings();
+  setFastMode(s.fastMode);
   if (s.paused) {
     setWorkerStatus("paused", "Paused from the panel");
     return 10_000;
@@ -131,8 +132,9 @@ async function tick(): Promise<number> {
     await scorePending(s);
     job = nextJob(platform);
     if (!job) {
-      setWorkerStatus("idle", "No new matching jobs right now; searching again in 20 min");
-      return 20 * 60_000;
+      const mins = s.fastMode ? 2 : 20;
+      setWorkerStatus("idle", `No new matching jobs right now; searching again in ${mins} min`);
+      return mins * 60_000;
     }
   }
 

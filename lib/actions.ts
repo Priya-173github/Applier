@@ -108,6 +108,7 @@ export async function updateSettings(form: FormData) {
     excludeTitleKeywords: list(form, "excludeTitleKeywords"),
     entryLevelOnly: form.get("entryLevelOnly") === "on",
     maxYearsRequired: Math.max(0, num(form, "maxYearsRequired", 3)),
+    fastMode: form.get("fastMode") === "on",
     workHours: { start: num(form, "workStart", 9), end: num(form, "workEnd", 22) },
     delaySeconds: { min: num(form, "delayMin", 40), max: Math.max(num(form, "delayMin", 40) + 1, num(form, "delayMax", 110)) },
     headless: form.get("headless") === "on",
