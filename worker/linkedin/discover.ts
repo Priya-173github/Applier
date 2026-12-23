@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from "playwright";
-import { get, logEvent, run } from "../../lib/db";
+import { get, kvGet, kvSet, logEvent, run } from "../../lib/db";
 import type { Search, Settings } from "../../lib/config";
 import { pause, screenshot } from "../browser";
 import { ensureLoggedIn } from "./session";
@@ -131,7 +131,10 @@ export async function discoverLinkedIn(ctx: BrowserContext, settings: Settings, 
   const excludedWords = settings.excludeTitleKeywords.map((w) => w.toLowerCase());
 
   const sources = [...(settings.generalFeeds ? GENERAL_FEEDS : []), ...settings.searches.map((x) => searchSource(x, settings))];
+  const today = new Date().toLocaleDateString("en-CA");
   for (const src of sources) {
+    const emptyKey = `linkedin:empty:${src.label}`;
+    if (kvGet<string>(emptyKey, "") === today) continue; // LinkedIn already said "no jobs" here today
     for (let start = 0; start < 100 && added < want; start += 25) {
       await page.goto(src.url(start), { waitUntil: "domcontentloaded" });
       await pause(3000, 4500);
@@ -139,6 +142,14 @@ export async function discoverLinkedIn(ctx: BrowserContext, settings: Settings, 
       const ids = await collectIds(page);
       logEvent(`LinkedIn ${src.label} page ${start / 25 + 1}: ${ids.length} jobs`);
       if (!ids.length) {
+        const noJobs = await page.getByText(/no matching jobs found/i).first().isVisible().catch(() => false);
+        if (noJobs) {
+          if (start === 0) {
+            kvSet(emptyKey, today);
+            logEvent(`LinkedIn shows no jobs in ${src.label} today; skipping it until tomorrow`);
+          }
+          break;
+        }
         if (start === 0) logEvent(`No job cards recognised on ${page.url()} (screenshot ${await screenshot(page, "no-cards")})`, null, "warn");
         break;
       }
