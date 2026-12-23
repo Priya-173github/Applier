@@ -54,24 +54,49 @@ async function anthropicJson(opts: { model: string; system: string; user: string
 
 type GeminiPart = { text: string } | { inline_data: { mime_type: string; data: string } };
 
-async function geminiGenerate(model: string, body: Record<string, unknown>): Promise<string> {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error("GEMINI_API_KEY is not set in .env.local");
+/** Tried in order when the chosen model is overloaded or unreachable. */
+const GEMINI_FALLBACKS = ["gemini-3.5-flash", "gemini-3.5-flash-lite"];
+
+async function geminiOnce(model: string, body: Record<string, unknown>, key: string): Promise<string> {
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
-      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
-    );
-    if ((res.status === 429 || res.status >= 500) && attempt < 3) {
-      await new Promise((r) => setTimeout(r, 2000 * 2 ** attempt)); // rate limit / overload: back off
+    let res: Response;
+    try {
+      res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,
+        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(90_000) },
+      );
+    } catch (e) {
+      if (attempt < 2) { await new Promise((r) => setTimeout(r, 2000 * 2 ** attempt)); continue; }
+      throw new Error(`Gemini unreachable (${model}): ${(e as Error).message}`);
+    }
+    if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+      await new Promise((r) => setTimeout(r, 3000 * 2 ** attempt)); // rate limit / overload: back off
       continue;
     }
     const json = (await res.json().catch(() => ({}))) as any;
-    if (!res.ok) throw new Error(`Gemini ${res.status}: ${json?.error?.message ?? res.statusText}`);
+    if (!res.ok) throw new Error(`Gemini ${res.status} (${model}): ${json?.error?.message ?? res.statusText}`);
     const text = (json?.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? "").join("");
-    if (!text) throw new Error(`Gemini returned no text (finishReason: ${json?.candidates?.[0]?.finishReason ?? "unknown"})`);
+    if (!text) throw new Error(`Gemini returned no text (${model}, finishReason: ${json?.candidates?.[0]?.finishReason ?? "unknown"})`);
     return text;
   }
+}
+
+async function geminiGenerate(model: string, body: Record<string, unknown>): Promise<string> {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new Error("GEMINI_API_KEY is not set in .env");
+  const chain = [model, ...GEMINI_FALLBACKS.filter((m) => m !== model)];
+  let lastErr: Error | null = null;
+  for (const m of chain) {
+    try {
+      return await geminiOnce(m, body, key);
+    } catch (e) {
+      lastErr = e as Error;
+      // Only move to another model when this one is busy/unreachable; real errors (bad request, bad key) surface now.
+      if (!/Gemini (429|5\d\d)|unreachable/.test(lastErr.message)) throw lastErr;
+      console.warn(`${lastErr.message.slice(0, 120)} -> trying next model`);
+    }
+  }
+  throw lastErr!;
 }
 
 async function geminiJson(opts: { model: string; system: string; user: string; schema: z.ZodType }): Promise<string> {
