@@ -130,7 +130,8 @@ export async function readWellfoundJob(page: Page, url: string) {
     const canApply = buttons.some((t) => /^apply( now)?$/i.test(t));
     const external = buttons.some((t) => /apply on (company )?(site|website)|apply externally/i.test(t));
     const types = (text.match(/full[- ]time|part[- ]time|contract|internship|co-?founder/gi) ?? []).map((t) => t.toLowerCase().replace("-", " "));
-    return { title, company, about, description: text.slice(0, 15000), applied, canApply, external, types: [...new Set(types)] };
+    const gone = !rawTitle || /\b404\b|page not found|error found|job (has been |is )?(expired|closed|removed|deleted)|no longer (available|accepting)|this job is not available/i.test(rawTitle + " " + text.slice(0, 600));
+    return { title, company, about, description: text.slice(0, 15000), applied, canApply, external, types: [...new Set(types)], gone };
   });
 }
 
@@ -172,7 +173,8 @@ export async function discoverWellfound(page: Page, settings: Settings, want: nu
         const years = requiredYears(j.description);
         let status = "discovered";
         let reason: string | null = null;
-        if (j.applied) [status, reason] = ["skipped", "Already applied"];
+        if (j.gone) [status, reason] = ["skipped", "Job no longer available"];
+        else if (j.applied) [status, reason] = ["skipped", "Already applied"];
         else if (j.external && !j.canApply) [status, reason] = ["skipped", "Applies on company site"];
         else if (j.types.length && !j.types.some((t) => f.jobTypes.some((w) => t.includes(w.toLowerCase().replace("-", " ")))))
           [status, reason] = ["skipped", `Job type: ${j.types.join(", ")}`];

@@ -87,7 +87,9 @@ export async function readHiristJob(page: Page, url: string) {
     const applied = labels.some((t) => /^applied$|^already applied$/i.test(t)) || /you have (already )?applied/i.test(text);
     const canApply = labels.some((t) => /^(apply|apply now|easy apply)$/i.test(t));
     const external = labels.some((t) => /apply on (company )?(site|website)|company website/i.test(t));
-    return { title, company, description: text.slice(0, 15000), applied, canApply, external };
+    // Removed/expired jobs show Hirist's "404 Error Found" page instead of the job.
+    const gone = !title || /\b404\b|page not found|error found|job (has been |is )?(expired|closed|removed|deleted)|no longer (available|accepting)|this job is not available/i.test(title + " " + company + " " + text.slice(0, 600));
+    return { title, company, description: text.slice(0, 15000), applied, canApply, external, gone };
   });
 }
 
@@ -120,7 +122,8 @@ export async function discoverHirist(page: Page, settings: Settings, want: numbe
         const minYears = hiristMinYears(`${j.title} ${slug}`) ?? requiredYears(j.description);
         let status = "discovered";
         let reason: string | null = null;
-        if (j.applied) [status, reason] = ["skipped", "Already applied"];
+        if (j.gone) [status, reason] = ["skipped", "Job no longer available"];
+        else if (j.applied) [status, reason] = ["skipped", "Already applied"];
         else if (j.external && !j.canApply) [status, reason] = ["skipped", "Applies on company site"];
         else if (exCompanies.some((c) => j.company.toLowerCase().includes(c))) [status, reason] = ["skipped", "Excluded company"];
         else if (settings.excludeTitleKeywords.some((w) => wordMatch(j.title, w))) [status, reason] = ["skipped", "Excluded title keyword"];

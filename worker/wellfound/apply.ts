@@ -41,6 +41,7 @@ export async function applyWellfound(page: Page, job: WfJob): Promise<ApplyResul
   const answers: ApplyResult["answers"] = [];
   const j = await readWellfoundJob(page, job.url);
   if (!(await wellfoundReady(page))) return { status: "failed", reason: "Wellfound login or security check needed", answers };
+  if (j.gone) return { status: "skipped", reason: "Job no longer available", answers };
   if (j.applied) return { status: "skipped", reason: "Already applied", answers };
 
   const applyBtn = page.getByRole("button", { name: /^apply( now)?$/i }).or(page.getByRole("link", { name: /^apply( now)?$/i })).first();

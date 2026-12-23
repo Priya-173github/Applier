@@ -27,6 +27,7 @@ async function questionDialog(page: Page): Promise<Locator | null> {
 export async function applyHirist(page: Page, job: HJob): Promise<ApplyResult> {
   const answers: ApplyResult["answers"] = [];
   const j = await readHiristJob(page, job.url);
+  if (j.gone) return { status: "skipped", reason: "Job no longer available", answers };
   if (j.applied) return { status: "skipped", reason: "Already applied", answers };
 
   const apply = page.getByRole("button", { name: /^(apply|apply now|easy apply)$/i }).first();
