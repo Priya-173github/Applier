@@ -204,8 +204,41 @@ async function findDialog(page: Page): Promise<Locator | null> {
   return null;
 }
 
-const errorsIn = (modal: Locator) =>
-  modal.locator(".artdeco-inline-feedback--error:visible, [data-test-form-element-error-messages]:visible").allInnerTexts();
+const ERROR_TEXT = /invalid input|enter a (valid|whole|decimal)|please (enter|select|make a selection)|must be (a|an|between|less|greater)|is required/i;
+
+const errorsIn = async (modal: Locator) => {
+  const classic = await modal.locator(".artdeco-inline-feedback--error:visible, [data-test-form-element-error-messages]:visible").allInnerTexts();
+  if (classic.length) return classic;
+  // Newer layout: no stable class names, so look for the error wording itself.
+  return (await modal.getByText(ERROR_TEXT).allInnerTexts().catch(() => [] as string[])).filter((t) => t.length < 200);
+};
+
+/** Where the form is: LinkedIn's progress bar value, or the "2/4 pages" text in the newer layout. */
+async function progressOf(modal: Locator, step: number): Promise<string> {
+  const v = await modal.locator('[role="progressbar"], progress').first().getAttribute("aria-valuenow", { timeout: 500 }).catch(() => null);
+  if (v) return v;
+  const m = (await modal.innerText().catch(() => "")).match(/(\d+)\s*\/\s*(\d+)\s*pages?/i);
+  return m ? m[0] : `step-${step}`;
+}
+
+/**
+ * Forms often want a bare number ("10", not "10 LPA"; "2", not "2 years"). Rewrite every visible
+ * text field holding a number plus words to just the number. Returns how many fields changed.
+ */
+async function numbersOnly(modal: Locator): Promise<number> {
+  const inputs = modal.locator('input[type="text"]:visible, input:not([type]):visible, input[type="number"]:visible');
+  let changed = 0;
+  for (let i = 0; i < (await inputs.count()); i++) {
+    const el = inputs.nth(i);
+    const v = (await el.inputValue().catch(() => "")).trim();
+    const m = v.match(/^[^\d]*?(\d+(?:\.\d+)?)\s*[a-zA-Z₹$%+.,/\s-]+$/) ?? v.match(/^[₹$]\s*(\d+(?:\.\d+)?)$/);
+    if (!m || m[1] === v) continue;
+    await el.fill(m[1]);
+    changed++;
+    await pause(200, 400);
+  }
+  return changed;
+}
 
 export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
   const answers: ApplyResult["answers"] = [];
@@ -246,6 +279,7 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
 
   let stuckCount = 0;
   let lastProgress = "";
+  let numericRetried = false;
   for (let step = 0; step < 15; step++) {
     const unknowns: Unknown[] = [];
     await fillStep(page, modal, job, answers, unknowns);
@@ -307,7 +341,15 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
 
     // Did the step advance? If validation errors remain, hand the questions to a human.
     const errs = await errorsIn(modal);
-    const progress = (await modal.locator('[role="progressbar"], progress').first().getAttribute("aria-valuenow").catch(() => null)) ?? String(step);
+    const progress = await progressOf(modal, step);
+    if (errs.length && progress === lastProgress && !numericRetried) {
+      // First try: strip units ("10 LPA" -> "10") and press the button again on the next loop.
+      numericRetried = true;
+      if ((await numbersOnly(modal)) > 0) {
+        logEvent(`Form rejected an answer (${errs[0]}); retrying with numbers only`, job.id);
+        continue;
+      }
+    }
     if (errs.length && progress === lastProgress) stuckCount++;
     else stuckCount = 0;
     lastProgress = progress;
