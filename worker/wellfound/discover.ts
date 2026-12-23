@@ -100,12 +100,14 @@ export async function readWellfoundJob(page: Page, url: string) {
   return page.evaluate(() => {
     const main = (document.querySelector("main") as HTMLElement | null) ?? document.body;
     const text = main.innerText;
-    const title = (document.querySelector("h1") as HTMLElement | null)?.innerText.trim() ?? "";
+    const rawTitle = (document.querySelector("h1") as HTMLElement | null)?.innerText.trim() ?? "";
     // Tab title is usually "<Title> at <Company> • Wellfound".
     const tab = document.title.replace(/\s*[•|–-]\s*Wellfound.*$/i, "");
     const company =
       (tab.includes(" at ") ? tab.split(" at ").pop()!.trim() : "") ||
       ((document.querySelector('a[href^="/company/"]') as HTMLElement | null)?.innerText.trim() ?? "");
+    // Some headings read "<Title> at <Company>"; keep just the title.
+    const title = company && rawTitle.toLowerCase().endsWith(` at ${company.toLowerCase()}`) ? rawTitle.slice(0, -(company.length + 4)).trim() : rawTitle;
     // "About the company" / "About <Company>" section: the text under that heading.
     let about = "";
     for (const h of Array.from(document.querySelectorAll("h1,h2,h3,h4,h5,strong"))) {
@@ -116,8 +118,14 @@ export async function readWellfoundJob(page: Page, url: string) {
         if (about.length > 80) break;
       }
     }
-    const buttons = Array.from(document.querySelectorAll("button, a")).map((b) => (b as HTMLElement).innerText.trim());
-    const applied = buttons.some((t) => /^applied$/i.test(t)) || /you applied|application sent/i.test(text);
+    // Ignore site navigation (Wellfound's menu has an "Applied" tab that lists your applications).
+    const inNav = (el: Element) => !!el.closest("nav, header, [role='navigation'], [role='tablist'], aside");
+    const controls = Array.from(document.querySelectorAll("button, a")).filter((b) => !inNav(b));
+    const buttons = controls.map((b) => (b as HTMLElement).innerText.trim());
+    // Applied = the job's own button turned into "Applied" (a button, not a link to /jobs/applied).
+    const applied =
+      controls.some((b) => b.tagName === "BUTTON" && /^applied$/i.test((b as HTMLElement).innerText.trim())) ||
+      /you applied (to|for) this|you've applied|application sent/i.test(text);
     const canApply = buttons.some((t) => /^apply( now)?$/i.test(t));
     const external = buttons.some((t) => /apply on (company )?(site|website)|apply externally/i.test(t));
     const types = (text.match(/full[- ]time|part[- ]time|contract|internship|co-?founder/gi) ?? []).map((t) => t.toLowerCase().replace("-", " "));
