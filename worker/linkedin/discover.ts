@@ -22,6 +22,7 @@ function searchSource(s: Search, settings: Settings): Source {
       u.searchParams.set("keywords", text);
       if (s.location) u.searchParams.set("location", s.location);
       if (settings.easyApplyOnly) u.searchParams.set("f_AL", "true");
+      if (settings.entryLevelOnly) u.searchParams.set("f_E", "2,3"); // Entry level, Associate
       const hours = settings.earlyApply.enabled ? settings.earlyApply.maxPostedHours : 24 * 14;
       u.searchParams.set("f_TPR", `r${Math.round(hours * 3600)}`);
       if (s.remoteOnly) u.searchParams.set("f_WT", "2");
@@ -106,6 +107,28 @@ export async function collectIds(page: Page): Promise<string[]> {
   const source = await page.content().catch(() => "");
   return [...new Set([...fromDom, ...idsInText(source)])];
 }
+
+const YEARS = String.raw`(\d{1,2})\s*(?:\+|plus)?\s*(?:(?:-|–|to)\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?)`;
+const YEARS_RE = [
+  new RegExp(YEARS + String.raw`[^.\n]{0,60}?experience`, "gi"),
+  new RegExp(String.raw`experience[^.\n]{0,40}?` + YEARS, "gi"),
+  new RegExp(String.raw`(?:minimum|at least|min\.?)\s*(?:of\s*)?` + YEARS, "gi"),
+];
+
+/** Lowest experience requirement stated in a job description ("3-5 years of experience" -> 3), or null. */
+export function requiredYears(text: string): number | null {
+  const found: number[] = [];
+  for (const re of YEARS_RE) for (const m of text.matchAll(re)) {
+    const n = Number(m[1]);
+    if (n > 0 && n <= 20) found.push(n);
+  }
+  return found.length ? Math.min(...found) : null;
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** Whole-word match, so "lead" doesn't hit "leading" and "sr" doesn't hit "src". */
+export const wordMatch = (text: string, word: string) =>
+  new RegExp(String.raw`(^|[^a-z0-9])` + escapeRe(word) + String.raw`($|[^a-z0-9])`, "i").test(text);
 
 export function parsePostedHours(text: string): number | null {
   const m = text.match(/(\d+)\s+(minute|hour|day|week|month)s?\s+ago/i);
@@ -218,7 +241,10 @@ export async function discoverLinkedIn(ctx: BrowserContext, settings: Settings, 
           if (j.alreadyApplied) [status, reason] = ["skipped", "Already applied"];
           else if (settings.easyApplyOnly && !j.easy) [status, reason] = ["skipped", "Not Easy Apply"];
           else if (excludedCompanies.some((c) => j.company.toLowerCase().includes(c))) [status, reason] = ["skipped", "Excluded company"];
-          else if (excludedWords.some((w) => j.title.toLowerCase().includes(w))) [status, reason] = ["skipped", "Excluded title keyword"];
+          else if (excludedWords.some((w) => wordMatch(j.title, w)))
+            [status, reason] = ["skipped", `Excluded title keyword (${excludedWords.find((w) => wordMatch(j.title, w))})`];
+          else if (settings.maxYearsRequired > 0 && (requiredYears(j.description) ?? 0) > settings.maxYearsRequired)
+            [status, reason] = ["skipped", `Asks for ${requiredYears(j.description)}+ years`];
           else if (settings.earlyApply.enabled && applicants != null && applicants > settings.earlyApply.maxApplicants)
             [status, reason] = ["skipped", `Too many applicants (${applicants})`];
           run(

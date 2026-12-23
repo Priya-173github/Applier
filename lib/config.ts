@@ -22,6 +22,10 @@ export interface Settings {
   searches: Search[];
   excludeCompanies: string[];
   excludeTitleKeywords: string[];
+  /** LinkedIn experience-level filter: only Entry level + Associate jobs. */
+  entryLevelOnly: boolean;
+  /** Skip (before scoring) jobs whose description asks for more than this many years. 0 = off. */
+  maxYearsRequired: number;
   workHours: { start: number; end: number };
   delaySeconds: { min: number; max: number };
   headless: boolean;
@@ -40,6 +44,8 @@ export const DEFAULT_SETTINGS: Settings = {
   searches: [{ keywords: "Software Engineer", location: "India" }],
   excludeCompanies: [],
   excludeTitleKeywords: ["intern", "principal", "director"],
+  entryLevelOnly: true,
+  maxYearsRequired: 3,
   workHours: { start: 9, end: 22 },
   delaySeconds: { min: 40, max: 110 },
   headless: false,
