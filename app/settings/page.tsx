@@ -24,14 +24,14 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           </div>
           <label>Apply on</label>
           <div className="chips" style={{ marginBottom: 12 }}>
-            {([["linkedin", "LinkedIn"], ["wellfound", "Wellfound"], ["hirist", "Hirist"]] as const).map(([p, name]) => (
-              <label key={p}><input type="checkbox" name={`on_${p}`} defaultChecked={(s.enabledPlatforms ?? ["linkedin", "wellfound", "hirist"]).includes(p)} /> {name}</label>
+            {([["linkedin", "LinkedIn"], ["wellfound", "Wellfound"], ["hirist", "Hirist"], ["shine", "Shine"]] as const).map(([p, name]) => (
+              <label key={p}><input type="checkbox" name={`on_${p}`} defaultChecked={(s.enabledPlatforms ?? ["linkedin", "wellfound", "hirist", "shine"]).includes(p)} /> {name}</label>
             ))}
           </div>
           <label>Split between platforms (%). The daily target is shared among the ticked sites in these proportions (Indeed isn't built yet).</label>
           <div className="row">
-            {(["linkedin", "indeed", "hirist", "wellfound"] as const).map((p) => (
-              <div key={p}><label>{p}</label><input name={`split_${p}`} type="number" min={0} max={100} defaultValue={s.platformSplit[p]} /></div>
+            {(["linkedin", "indeed", "hirist", "wellfound", "shine"] as const).map((p) => (
+              <div key={p}><label>{p}</label><input name={`split_${p}`} type="number" min={0} max={100} defaultValue={s.platformSplit[p] ?? 0} /></div>
             ))}
           </div>
         </div>
@@ -50,6 +50,11 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           <label>One search per line: keywords | location | remote (optional)</label>
           <textarea name="searches" style={{ minHeight: 260 }} defaultValue={searches} placeholder={"Backend Engineer | Bengaluru\nNode.js Developer | India | remote"} />
           <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="generalFeeds" defaultChecked={s.generalFeeds} /> Start with LinkedIn's general feeds (Recommended for you, Easy Apply jobs)</label></div>
+          <h3 style={{ marginTop: 18 }}>Shine</h3>
+          <div className="row">
+            <div><label>Experience filter (Shine&apos;s fexp: 2 = about 1-2 years)</label><input name="shFexp" type="number" min={0} max={10} defaultValue={s.shine?.fexp ?? 2} /></div>
+          </div>
+          <div style={{ marginTop: 10 }}><label>Shine searches (one per line). Your recommended jobs are always read first.</label><textarea name="shKeywords" defaultValue={(s.shine?.keywords ?? []).join("\n")} style={{ minHeight: 140 }} /></div>
           <h3 style={{ marginTop: 18 }}>Hirist</h3>
           <div className="row">
             <div><label>Experience from (years)</label><input name="hiMinExp" type="number" min={0} defaultValue={s.hirist.minExp} /></div>

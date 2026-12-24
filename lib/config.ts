@@ -1,6 +1,6 @@
 import { kvGet, kvSet } from "./db";
 
-export type Platform = "linkedin" | "indeed" | "hirist" | "wellfound";
+export type Platform = "linkedin" | "indeed" | "hirist" | "wellfound" | "shine";
 
 export interface Search {
   keywords: string;
@@ -32,6 +32,8 @@ export interface Settings {
   wellfound: { minSalaryInr: number; jobTypes: string[]; minCompanySize: number };
   /** Hirist: experience range sent to Hirist's own filter, and which listing pages to read. */
   hirist: { minExp: number; maxExp: number; pages: string[] };
+  /** Shine: its experience filter value (fexp) and the searches to run. */
+  shine: { fexp: number; keywords: string[] };
   /** Cap every pause at 1 s and type near-instantly. Faster, but LinkedIn is more likely to flag it. */
   fastMode: boolean;
   delaySeconds: { min: number; max: number };
@@ -43,8 +45,12 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   paused: true,
   dailyTarget: 30,
-  platformSplit: { linkedin: 100, indeed: 0, hirist: 0, wellfound: 0 },
-  enabledPlatforms: ["linkedin", "wellfound", "hirist"],
+  platformSplit: { linkedin: 100, indeed: 0, hirist: 0, wellfound: 0, shine: 0 },
+  enabledPlatforms: ["linkedin", "wellfound", "hirist", "shine"],
+  shine: {
+    fexp: 2,
+    keywords: ["Flutter Developer", "React Native Developer", "Mobile App Developer", "Android Developer", "Full Stack Developer", "Python Developer", "FastAPI Developer", "Backend Developer", "Node JS Developer", "Software Engineer"],
+  },
   minScore: 60,
   earlyApply: { enabled: true, maxPostedHours: 72, maxApplicants: 100 },
   easyApplyOnly: true,

@@ -11,6 +11,7 @@ const PAGES: Record<string, string> = {
   linkedin: "https://www.linkedin.com/login",
   indeed: "https://secure.indeed.com/auth",
   hirist: "https://www.hirist.com/login",
+  shine: "https://www.shine.com/myshine/login/",
   wellfound: "https://wellfound.com/login",
 };
 
