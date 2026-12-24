@@ -55,7 +55,7 @@ export default function Today() {
   const checks: [boolean, string, string][] = [
     [!loginIssue, "LinkedIn session", loginIssue ? "Log in again" : "Signed in"],
     [profileOk, "Profile and resume", profileOk ? "Complete" : "Missing details"],
-    [true, "AI model", `${provider() === "gemini" ? "Gemini" : "Claude"} · ${modelFor("answer", s.answerModel).replace(/^(gemini|claude)-/, "")}`],
+    [true, "AI model", `${{ gemini: "Gemini", anthropic: "Claude API", "claude-code": "Claude (subscription)" }[provider()]} · ${modelFor("answer", s.answerModel).replace(/^(gemini|claude)-/, "")}`],
     [s.searches.length > 0, "Searches", `${s.searches.length} active`],
     [true, "Minimum match", `${s.minScore}%`],
   ];

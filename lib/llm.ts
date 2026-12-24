@@ -1,19 +1,25 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { z } from "zod";
 import type { Profile } from "./config";
 
 // ---------- Provider selection ----------
-// LLM_PROVIDER=gemini|anthropic in .env.local. If unset: Gemini when only GEMINI_API_KEY is present.
+// LLM_PROVIDER=claude-code|gemini|anthropic in .env. If unset: Gemini when only GEMINI_API_KEY is present.
+// claude-code = your Claude subscription, through the Claude Code CLI on this Mac (no API key).
 
-export type Provider = "anthropic" | "gemini";
+export type Provider = "anthropic" | "gemini" | "claude-code";
 export function provider(): Provider {
   const p = process.env.LLM_PROVIDER?.toLowerCase();
-  if (p === "gemini" || p === "anthropic") return p;
+  if (p === "gemini" || p === "anthropic" || p === "claude-code") return p;
   return process.env.GEMINI_API_KEY && !process.env.ANTHROPIC_API_KEY ? "gemini" : "anthropic";
 }
 
 export const DEFAULT_MODELS: Record<Provider, { scoring: string; answer: string }> = {
   anthropic: { scoring: "claude-haiku-5-5", answer: "claude-sonnet-5-5" },
+  "claude-code": { scoring: "claude-haiku-5-5", answer: "claude-sonnet-5-5" },
   gemini: { scoring: "gemini-3.5-flash-lite", answer: "gemini-3.8-flash" },
 };
 
@@ -49,6 +55,47 @@ async function anthropicJson(opts: { model: string; system: string; user: string
   if (res.stop_reason === "refusal") throw new Error("Model declined the request");
   return res.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
 }
+
+// ---------- Claude Code (your subscription, no API key) ----------
+
+/** Empty folder to run the CLI in, so it never picks up this project's files or instructions. */
+const ccDir = () => {
+  const d = path.join(os.tmpdir(), "applier-claude");
+  fs.mkdirSync(d, { recursive: true });
+  return d;
+};
+
+/** One headless `claude -p` call. Returns the JSON text (structured output when a schema is given). */
+function claudeCode(opts: { model: string; system: string; user: string; schema?: z.ZodType; effort?: string; tools?: string; addDir?: string }): Promise<string> {
+  const args = [
+    "-p", "--model", opts.model, "--output-format", "json", "--no-session-persistence",
+    "--setting-sources", "", "--strict-mcp-config", "--tools", opts.tools ?? "", "--system-prompt", opts.system,
+  ];
+  if (opts.effort) args.push("--effort", opts.effort);
+  if (opts.schema) args.push("--json-schema", JSON.stringify(jsonSchemaOf(opts.schema)));
+  if (opts.addDir) args.push("--add-dir", opts.addDir, "--allowedTools", "Read");
+  const env = { ...process.env };
+  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"]) delete env[k];
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.env.CLAUDE_BIN || "claude", args, { cwd: ccDir(), env, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "", err = "";
+    const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("Claude Code timed out after 120 s")); }, 120_000);
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (err += d));
+    child.on("error", (e) => { clearTimeout(timer); reject(new Error(`Could not start Claude Code (is it installed and logged in?): ${e.message}`)); });
+    child.on("close", () => {
+      clearTimeout(timer);
+      let d: { is_error?: boolean; result?: string; structured_output?: unknown; subtype?: string };
+      try { d = JSON.parse(out); } catch { return reject(new Error(`Claude Code: ${(err || out).trim().slice(0, 300) || "no output"}`)); }
+      if (d.is_error || d.subtype !== "success") return reject(new Error(`Claude Code: ${String(d.result ?? d.subtype).slice(0, 300)}`));
+      resolve(opts.schema && d.structured_output !== undefined ? JSON.stringify(d.structured_output) : String(d.result ?? ""));
+    });
+    child.stdin.end(opts.user);
+  });
+}
+
+/** Usage limit / not logged in: worth falling back to Gemini if a key is there. */
+const ccUnavailable = (e: unknown) => /limit|usage|quota|rate|log ?in|auth|Could not start|timed out|overloaded/i.test((e as Error).message);
 
 // ---------- Gemini (REST) ----------
 
@@ -148,15 +195,34 @@ async function jsonCall<T>(opts: {
   schema: z.ZodType<T>;
   effort?: "low" | "medium" | "high";
 }): Promise<T> {
-  const text = provider() === "gemini"
-    ? await geminiJson(opts)
-    : await anthropicJson({ ...opts, effort: opts.effort ?? "low" });
+  const prov = provider();
+  let text: string;
+  if (prov === "claude-code") {
+    try {
+      text = await claudeCode({ ...opts, effort: opts.effort ?? "low" });
+    } catch (e) {
+      if (!process.env.GEMINI_API_KEY || !ccUnavailable(e)) throw e;
+      // Subscription limit reached (or similar): keep going on Gemini until Claude is available again.
+      console.warn(`${(e as Error).message.slice(0, 160)} -> using Gemini for this call`);
+      text = await geminiJson({ ...opts, model: DEFAULT_MODELS.gemini[opts.model.includes("haiku") ? "scoring" : "answer"] });
+    }
+  } else text = prov === "gemini" ? await geminiJson(opts) : await anthropicJson({ ...opts, effort: opts.effort ?? "low" });
   return opts.schema.parse(JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, "")));
 }
 
 /** Plain-text transcription of a resume PDF. */
 export async function pdfToText(model: string, pdfBase64: string): Promise<string> {
   const prompt = "Transcribe this resume as plain text. Keep every fact (dates, companies, titles, skills, numbers). No commentary.";
+  if (provider() === "claude-code") {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "applier-resume-"));
+    const file = path.join(dir, "resume.pdf");
+    fs.writeFileSync(file, Buffer.from(pdfBase64, "base64"));
+    try {
+      return (await claudeCode({ model, system: "You transcribe documents.", user: `Read ${file}. ${prompt}`, tools: "Read", addDir: dir })).trim();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
   if (provider() === "gemini") {
     const parts: GeminiPart[] = [{ inline_data: { mime_type: "application/pdf", data: pdfBase64 } }, { text: prompt }];
     return (await geminiGenerate(model, { contents: [{ role: "user", parts }] })).trim();
