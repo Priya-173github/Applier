@@ -150,6 +150,13 @@ export async function resolveAnswer(opts: {
     }
   }
 
+  // 1b. Any wording of "current city / location": reuse your saved "What is your current location?" answer.
+  if (/\bcurrent(ly)?\b.{0,30}\b(city|location|based|located)\b|\b(city|location)\b.{0,15}\bcurrent/i.test(question)) {
+    const saved = bank.find((b) => b.norm === normalize("What is your current location?"));
+    const ans = saved && matchOption(saved.answer, options);
+    if (ans) return { answer: ans, source: "answer_bank" };
+  }
+
   // 2. Straight from the profile.
   const direct = fromProfile(question, profile);
   if (direct) {
