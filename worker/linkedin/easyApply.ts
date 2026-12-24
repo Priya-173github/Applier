@@ -2,7 +2,7 @@ import fs from "node:fs";
 import type { Locator, Page } from "playwright";
 import { resolveAnswer } from "../../lib/answers";
 import { getProfile } from "../../lib/config";
-import { logEvent, run } from "../../lib/db";
+import { get, logEvent, run } from "../../lib/db";
 import { pause, safeClick, saveHtml, screenshot, typingDelay } from "../browser";
 import { ensureLoggedIn } from "./session";
 
@@ -79,7 +79,8 @@ async function pickResume(form: Locator, answers: ApplyResult["answers"]) {
 
 /** Fill every field in `modal` it can answer; required ones it can't go to `unknowns`. Also used by other platforms. */
 export async function fillStep(page: Page, modal: Locator, job: Job, answers: ApplyResult["answers"], unknowns: Unknown[]) {
-  const jobInfo = { title: job.title, company: job.company };
+  const row = get<{ location: string | null; description: string | null }>("SELECT location, description FROM jobs WHERE id = ?", job.id);
+  const jobInfo = { title: job.title, company: job.company, location: row?.location ?? "", description: row?.description ?? "" };
   const ask = async (question: string, fieldType: string, options: string[], required: boolean) => {
     const r = await resolveAnswer({ question, fieldType, options, job: jobInfo });
     if (r.answer == null) {

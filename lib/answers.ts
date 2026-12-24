@@ -76,11 +76,37 @@ export function expandDates(answer: string, fieldType = "text"): string {
   });
 }
 
+const PREFERRED_LOCATION = /prefer(red)?\s+(work\s+|job\s+)?(location|city|place)|location preference|(city|location) (do|would) you prefer|where would you (like|prefer) to (work|be based)/i;
+
+const CITIES: [RegExp, string][] = [
+  [/\bbengaluru|bangalore\b/i, "Bengaluru"], [/\bmumbai|navi mumbai\b/i, "Mumbai"], [/\bpune\b/i, "Pune"], [/\bhyderabad\b/i, "Hyderabad"],
+  [/\bchennai\b/i, "Chennai"], [/\bgurgaon|gurugram\b/i, "Gurugram"], [/\bnoida\b/i, "Noida"], [/\bnew delhi|\bdelhi\b/i, "Delhi"],
+  [/\bkolkata\b/i, "Kolkata"], [/\bahmedabad\b/i, "Ahmedabad"], [/\bjaipur\b/i, "Jaipur"], [/\bkochi|cochin\b/i, "Kochi"],
+  [/\bchandigarh\b/i, "Chandigarh"], [/\bmohali\b/i, "Mohali"], [/\bindore\b/i, "Indore"], [/\bcoimbatore\b/i, "Coimbatore"],
+  [/\bthiruvananthapuram|trivandrum\b/i, "Thiruvananthapuram"], [/\bnagpur\b/i, "Nagpur"], [/\bmysore|mysuru\b/i, "Mysuru"],
+  [/\bvadodara\b/i, "Vadodara"], [/\bbhubaneswar\b/i, "Bhubaneswar"], [/\bvisakhapatnam|vizag\b/i, "Visakhapatnam"],
+  [/\blucknow\b/i, "Lucknow"], [/\bgoa\b/i, "Goa"], [/\bsurat\b/i, "Surat"], [/\bnashik\b/i, "Nashik"], [/\bkarad\b/i, "Karad"],
+];
+
+/** The job's city: from its location field, else the first known city named in the posting. */
+export function jobCity(job: { location?: string; description?: string }): string | null {
+  for (const text of [job.location ?? "", (job.description ?? "").slice(0, 6000)]) {
+    let best: { at: number; city: string } | null = null;
+    for (const [re, city] of CITIES) {
+      const m = text.match(re);
+      if (m && (best == null || (m.index ?? 0) < best.at)) best = { at: m.index ?? 0, city };
+    }
+    if (best) return best.city;
+  }
+  const first = (job.location ?? "").split(",")[0].trim();
+  return first && !/remote|india|anywhere|hybrid|on-?site/i.test(first) ? first : null;
+}
+
 export async function resolveAnswer(opts: {
   question: string;
   fieldType: string;
   options: string[];
-  job: { title: string; company: string };
+  job: { title: string; company: string; location?: string; description?: string };
 }): Promise<Resolved> {
   const profile = getProfile();
   const { question, options } = opts;
@@ -92,6 +118,22 @@ export async function resolveAnswer(opts: {
     const worked = name.length > 2 && history.includes(name);
     const ans = matchOption(worked ? "Yes" : "No", options);
     if (ans) return { answer: ans, source: "profile" };
+  }
+
+  // 0a. Consent / privacy / terms: always agree when it's offered as a choice.
+  if (/consent|privacy|agree|terms|declare|acknowledge/i.test(question)) {
+    const yes = options.find((o) => /^(yes[, ]*)?(i )?(consent|agree|accept|acknowledge|confirm)|^yes$/i.test(o.trim()));
+    if (yes) return { answer: yes, source: "profile" };
+  }
+
+  // 0b. "Preferred location for work?" - the city the job is in (from the posting).
+  if (PREFERRED_LOCATION.test(question) && !/current(ly)?|presently|reside|live/i.test(question)) {
+    const city = jobCity(opts.job);
+    if (city) {
+      const text = /country/i.test(question) ? (/\(\s*country\s*,\s*city/i.test(question) ? `India, ${city}` : `${city}, India`) : city;
+      const ans = options.length ? matchOption(city, options) : text;
+      if (ans) return { answer: ans, source: "profile" };
+    }
   }
 
   // 1. Saved answers (exact, then close match).
