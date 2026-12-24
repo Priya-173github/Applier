@@ -161,7 +161,7 @@ export async function fillStep(page: Page, modal: Locator, job: Job, answers: Ap
     if (info.options.length && info.options.every((o) => /\.(pdf|docx?)\b/i.test(o))) continue; // resume list, handled by pickResume
     // A lone consent checkbox ("I agree to the terms...").
     if (kind === "checkbox" && info.options.length === 1 && /agree|consent|acknowledge|terms|privacy/i.test(info.options[0] + question)) {
-      await fs_.locator("label").first().click();
+      await tick(fs_.locator('input[type="checkbox"]').first(), fs_.locator("label").first());
       answers.push({ question, answer: "checked", source: "consent" });
       continue;
     }
@@ -170,6 +170,34 @@ export async function fillStep(page: Page, modal: Locator, job: Job, answers: Ap
     await fs_.locator("label", { hasText: value }).first().click().catch(() => {});
     await pause(300, 700);
   }
+
+  // Consent / privacy checkboxes outside a fieldset ("You declare that you have read... [ ] I consent").
+  const boxes = modal.locator('input[type="checkbox"]:not(#follow-company-checkbox)');
+  for (let i = 0; i < (await boxes.count()); i++) {
+    const box = boxes.nth(i);
+    if (await box.isChecked().catch(() => true)) continue;
+    const text = await box.evaluate((el) => {
+      const id = el.getAttribute("id");
+      const label = (id && document.querySelector(`label[for="${CSS.escape(id)}"]`)) || el.closest("label");
+      let block: Element | null = el;
+      // Widen to the surrounding question text, but never to a block holding another checkbox.
+      for (let k = 0; k < 4 && block?.parentElement && block.parentElement.querySelectorAll('input[type="checkbox"]').length === 1; k++)
+        block = block.parentElement;
+      return `${(label as HTMLElement | null)?.innerText ?? ""} ${(block as HTMLElement | null)?.innerText ?? ""}`.slice(0, 600);
+    }).catch(() => "");
+    if (!/\b(i consent|i agree|agree to|consent to|acknowledge|privacy (notice|policy)|terms (and|&) conditions|i declare|declare that)\b/i.test(text)) continue;
+    if (/follow\b.*\b(company|page)|marketing|newsletter|promotional/i.test(text)) continue;
+    const id = await box.getAttribute("id");
+    await tick(box, id ? modal.locator(`label[for="${id}"]`).first() : box.locator("xpath=ancestor::label[1]"));
+    answers.push({ question: clean(text).slice(0, 120), answer: "checked", source: "consent" });
+  }
+}
+
+/** Tick a checkbox: click its label, then fall back to checking the input directly. */
+async function tick(box: Locator, label: Locator) {
+  await label.click({ timeout: 3000 }).catch(() => {});
+  await pause(200, 400);
+  if (!(await box.isChecked().catch(() => false))) await box.check({ force: true, timeout: 3000 }).catch(() => {});
 }
 
 async function closeModal(page: Page) {
