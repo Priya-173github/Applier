@@ -40,7 +40,7 @@ async function scorePending(s: Settings, platform: Platform) {
   );
   for (let i = 0; i < pending.length; i += 4) {
     const batch = pending.slice(i, i + 4);
-    setWorkerStatus("scoring", batch.map((j) => `${j.title} @ ${j.company}`).join(", ").slice(0, 200));
+    setWorkerStatus("scoring", batch.map((j) => `${j.title} @ ${j.company}`).join(", ").slice(0, 200), platform);
     await Promise.all(batch.map((j) => scoreOne(s, profile, j)));
   }
 }
@@ -112,7 +112,7 @@ async function browser(s: Settings): Promise<BrowserContext> {
   return ctxPromise;
 }
 
-/** Each platform works in its own tab, so they can run at the same time. */
+/** Each platform works in its own tab, so they run at the same time. */
 const tabs = new Map<Platform, Page>();
 async function tabFor(platform: Platform, s: Settings): Promise<Page> {
   const c = await browser(s);
@@ -139,17 +139,17 @@ async function maybeCheckInbox() {
 
 async function tick(platform: Platform): Promise<number> {
   const name = { linkedin: "LinkedIn", wellfound: "Wellfound", hirist: "Hirist", indeed: "Indeed", shine: "Shine" }[platform];
-  const status = (state: Parameters<typeof setWorkerStatus>[0], detail: string) => setWorkerStatus(state, `${name}: ${detail}`);
+  const status = (state: Parameters<typeof setWorkerStatus>[0], detail: string) => setWorkerStatus(state, `${name}: ${detail}`, platform);
   await maybeCheckInbox(); // runs even when paused, every 15 min
   const s = getSettings();
   setFastMode(s.fastMode);
   if (s.paused) {
-    setWorkerStatus("paused", "Paused from the panel");
+    setWorkerStatus("paused", "Paused from the panel", platform);
     return 10_000;
   }
   const problem = setupProblem();
   if (problem) {
-    setWorkerStatus("blocked", problem);
+    setWorkerStatus("blocked", problem, platform);
     return 20_000;
   }
   const target = targetFor(platform, s);
@@ -252,7 +252,7 @@ async function tick(platform: Platform): Promise<number> {
 }
 
 process.on("SIGINT", async () => {
-  setWorkerStatus("idle", "Worker stopped");
+  for (const p of BUILT) setWorkerStatus("idle", "Worker stopped", p);
   if (ctxPromise) await (await ctxPromise.catch(() => null))?.close().catch(() => {});
   process.exit(0);
 });
@@ -268,36 +268,45 @@ async function turn(platform: Platform): Promise<number> {
     const msg = (e as Error).message;
     if (/profile is already in use|Opening in existing browser session/i.test(msg)) {
       // Another worker (or `npm run login`) already has the agent's Chrome open.
-      const tip = "Another worker or login window is already using the agent's Chrome. Run ONE worker: `npm run worker` does LinkedIn and Wellfound together.";
+      const tip = "Another worker or login window is already using the agent's Chrome. Run ONE worker: `npm run worker` runs every ticked site at the same time.";
       logEvent(tip, null, "error");
       setWorkerStatus("blocked", tip);
       console.error(`\n${tip}\n`);
       process.exit(1);
     }
     logEvent(`${platform} worker error: ${msg}`, null, "error");
-    setWorkerStatus("blocked", `${platform}: ${msg.slice(0, 200)}`);
+    setWorkerStatus("blocked", `${platform}: ${msg.slice(0, 200)}`, platform);
     if (/Target page, context or browser has been closed/i.test(msg)) tabs.delete(platform);
     return 60_000;
   }
 }
 
-// `npm run worker -- linkedin` runs one platform only; no argument takes turns between all of them:
-// read 10 new jobs on one site and apply to the eligible ones, then switch to the next site.
+// `npm run worker -- linkedin` runs one platform only; no argument runs every ticked site
+// AT THE SAME TIME, each in its own tab of the agent's Chrome with its own loop.
 const only = process.argv.slice(2).filter((a): a is Platform => (BUILT as string[]).includes(a));
 const platforms = only.length ? only : BUILT;
-logEvent(`Worker started (${platforms.join(" + ")}, taking turns)`);
-for (;;) {
-  let wait = Infinity;
-  // Unticked sites in Settings are skipped (takes effect without a restart).
-  const active = platforms.filter((p) => isOn(getSettings(), p));
-  if (!active.length) setWorkerStatus("idle", "no site ticked in Settings -> Apply on");
-  for (const p of active) wait = Math.min(wait, await turn(p));
-  if (!active.length) wait = 30_000;
-  if (wait <= 0) continue;
-  // Nothing to do anywhere right now. Wake early if settings change (e.g. un-paused from the phone).
+logEvent(`Worker started (${platforms.join(" + ")}, in parallel)`);
+
+/** Waits up to `ms`, waking early if settings change (e.g. un-paused or a site ticked from the phone). */
+async function waitFor(ms: number) {
   const before = JSON.stringify(getSettings());
-  for (let t = 0; t < wait; t += 5000) {
-    await sleep(Math.min(5000, wait - t));
-    if (JSON.stringify(getSettings()) !== before) break;
+  for (let t = 0; t < ms; t += 5000) {
+    await sleep(Math.min(5000, ms - t));
+    if (JSON.stringify(getSettings()) !== before) return;
   }
 }
+
+async function siteLoop(p: Platform) {
+  for (;;) {
+    // Unticked in Settings -> Apply on: this site idles (takes effect without a restart).
+    if (!isOn(getSettings(), p)) {
+      setWorkerStatus("idle", `${p}: off (not ticked in Settings)`, p);
+      await waitFor(30_000);
+      continue;
+    }
+    const wait = await turn(p);
+    if (wait > 0) await waitFor(wait);
+  }
+}
+
+await Promise.all(platforms.map((p, i) => sleep(i * 3000).then(() => siteLoop(p))));

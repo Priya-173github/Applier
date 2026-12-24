@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { all, appliedToday, get } from "@/lib/db";
-import { getProfile, getSettings, getWorkerStatus } from "@/lib/config";
+import { getPlatformStatus, getProfile, getSettings, getWorkerStatus, type Platform } from "@/lib/config";
 import { modelFor, provider } from "@/lib/llm";
 import { setPaused } from "@/lib/actions";
 import AutoRefresh from "@/components/AutoRefresh";
@@ -20,6 +20,12 @@ export default function Today() {
   const p = getProfile();
   const w = getWorkerStatus();
   const alive = !!w && Date.now() - new Date(w.heartbeat).getTime() < 3 * 60_000;
+  const SITES: [Platform, string][] = [["linkedin", "LinkedIn"], ["wellfound", "Wellfound"], ["hirist", "Hirist"], ["shine", "Shine"]];
+  const siteNow = SITES.filter(([p]) => (s.enabledPlatforms ?? []).includes(p)).map(([p, label]) => {
+    const st = getPlatformStatus(p);
+    const fresh = !!st && Date.now() - new Date(st.heartbeat).getTime() < 30 * 60_000;
+    return { p, label, state: fresh ? st!.state : "offline", detail: fresh ? st!.detail.replace(new RegExp(`^${label}: `), "") : "" };
+  });
   const done = appliedToday();
   const left = Math.max(0, s.dailyTarget - done);
 
@@ -75,8 +81,14 @@ export default function Today() {
             <p className="hero-sub">
               {left > 0 ? <><b>{left}</b> to go · </> : null}
               <b>{queued}</b> jobs waiting in the queue above {s.minScore}% match.
-              {alive && w?.detail ? <span className="muted"> Now: {w.detail}</span> : null}
             </p>
+            {alive ? (
+              <ul className="lines inset" style={{ marginBottom: 14 }}>
+                {siteNow.map((x) => (
+                  <li key={x.p}><span className="lbl"><b>{x.label}</b><small>{x.detail}</small></span><span className="val">{x.state}</span></li>
+                ))}
+              </ul>
+            ) : null}
             <div className="progress" style={{ marginBottom: 18 }}><div style={{ width: `${Math.min(100, (done / s.dailyTarget) * 100)}%` }} /></div>
 
             <ul className="lines inset">

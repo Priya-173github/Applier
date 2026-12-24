@@ -126,5 +126,10 @@ export interface WorkerStatus {
   heartbeat: string;
 }
 export const getWorkerStatus = () => kvGet<WorkerStatus | null>("worker_status", null);
-export const setWorkerStatus = (state: WorkerStatus["state"], detail = "") =>
-  kvSet("worker_status", { state, detail, heartbeat: new Date().toISOString() });
+/** Latest status overall, plus one per site (sites run in parallel). */
+export const setWorkerStatus = (state: WorkerStatus["state"], detail = "", platform?: Platform) => {
+  const st = { state, detail, heartbeat: new Date().toISOString() };
+  kvSet("worker_status", st);
+  if (platform) kvSet(`worker_status:${platform}`, st);
+};
+export const getPlatformStatus = (platform: Platform) => kvGet<WorkerStatus | null>(`worker_status:${platform}`, null);
