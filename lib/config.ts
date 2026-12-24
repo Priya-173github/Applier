@@ -34,7 +34,6 @@ export interface Settings {
   hirist: { minExp: number; maxExp: number; pages: string[] };
   /** Cap every pause at 1 s and type near-instantly. Faster, but LinkedIn is more likely to flag it. */
   fastMode: boolean;
-  workHours: { start: number; end: number };
   delaySeconds: { min: number; max: number };
   headless: boolean;
   scoringModel: string;
@@ -65,7 +64,6 @@ export const DEFAULT_SETTINGS: Settings = {
       "c/full-stack-jobs", "k/python-jobs", "k/fastapi-jobs", "k/nodejs-jobs", "c/backend-development-jobs", "c/frontend-development-jobs",
     ],
   },
-  workHours: { start: 9, end: 22 },
   delaySeconds: { min: 40, max: 110 },
   headless: false,
   scoringModel: "claude-haiku-5-5",

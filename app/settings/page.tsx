@@ -75,8 +75,6 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
         <div className="card" style={{ marginTop: 18 }}>
           <h3>Pacing</h3>
           <div className="row">
-            <div><label>Work from (hour, 0-23)</label><input name="workStart" type="number" min={0} max={23} defaultValue={s.workHours.start} /></div>
-            <div><label>Until (hour, 1-24; e.g. 1 = 1 AM next day)</label><input name="workEnd" type="number" min={1} max={24} defaultValue={s.workHours.end} /></div>
             <div><label>Delay between applications: min (s)</label><input name="delayMin" type="number" defaultValue={s.delaySeconds.min} /></div>
             <div><label>max (s)</label><input name="delayMax" type="number" defaultValue={s.delaySeconds.max} /></div>
           </div>

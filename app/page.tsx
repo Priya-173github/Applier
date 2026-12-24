@@ -50,15 +50,12 @@ export default function Today() {
     done >= s.dailyTarget ? "Today's target is done." :
     done === 0 ? `Ready to apply to ${s.dailyTarget} jobs today.` :
     `${done} of ${s.dailyTarget} applications sent.`;
-  const hour = new Date().getHours();
-  const inHours = hour >= s.workHours.start && hour < s.workHours.end;
   const profileOk = !!(p.firstName && p.email && p.phone && p.resumeText);
 
   const checks: [boolean, string, string][] = [
     [!loginIssue, "LinkedIn session", loginIssue ? "Log in again" : "Signed in"],
     [profileOk, "Profile and resume", profileOk ? "Complete" : "Missing details"],
     [true, "AI model", `${provider() === "gemini" ? "Gemini" : "Claude"} · ${modelFor("answer", s.answerModel).replace(/^(gemini|claude)-/, "")}`],
-    [inHours, "Working hours", `${s.workHours.start}:00 – ${s.workHours.end}:00`],
     [s.searches.length > 0, "Searches", `${s.searches.length} active`],
     [true, "Minimum match", `${s.minScore}%`],
   ];

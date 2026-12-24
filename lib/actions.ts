@@ -120,7 +120,6 @@ export async function updateSettings(form: FormData) {
       jobTypes: (str(form, "wfJobTypes") || "full time, cofounder").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean),
       minCompanySize: Math.max(0, num(form, "wfMinSize", cur.wellfound?.minCompanySize ?? 51)),
     },
-    workHours: { start: num(form, "workStart", 9), end: num(form, "workEnd", 22) },
     delaySeconds: { min: num(form, "delayMin", 40), max: Math.max(num(form, "delayMin", 40) + 1, num(form, "delayMax", 110)) },
     headless: form.get("headless") === "on",
     scoringModel: str(form, "scoringModel") || cur.scoringModel,
