@@ -316,6 +316,7 @@ async function turn(platform: Platform): Promise<number> {
 const only = process.argv.slice(2).filter((a): a is Platform => (BUILT as string[]).includes(a));
 const platforms = only.length ? only : BUILT;
 logEvent(`Worker started (${platforms.join(" + ")}, in parallel)`);
+for (const p of platforms) setWorkerStatus("idle", "Starting…", p);
 
 /** Waits up to `ms`, waking early if settings change (e.g. un-paused or a site ticked from the phone). */
 async function waitFor(ms: number) {
