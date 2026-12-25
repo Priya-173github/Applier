@@ -251,11 +251,28 @@ async function tick(platform: Platform): Promise<number> {
   return 0; // turn finished: hand over to the next platform
 }
 
-process.on("SIGINT", async () => {
+async function shutdown() {
   for (const p of BUILT) setWorkerStatus("idle", "Worker stopped", p);
+  setWorkerStatus("idle", "Worker stopped");
+  if (kvGet("worker_pid", 0) === process.pid) kvSet("worker_pid", 0);
   if (ctxPromise) await (await ctxPromise.catch(() => null))?.close().catch(() => {});
   process.exit(0);
-});
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+process.on("exit", () => { if (kvGet("worker_pid", 0) === process.pid) kvSet("worker_pid", 0); });
+
+// The panel's Start / Stop buttons find the worker by this PID.
+{
+  const other = kvGet("worker_pid", 0);
+  let running = false;
+  try { running = !!other && other !== process.pid && (process.kill(other, 0), true); } catch {}
+  if (running) {
+    console.error(`\nThe worker is already running (PID ${other}). Stop it from the panel first.\n`);
+    process.exit(1);
+  }
+  kvSet("worker_pid", process.pid);
+}
 
 // Jobs left mid-application by a crash go back in the queue.
 run("UPDATE jobs SET status = 'queued' WHERE status = 'applying'");

@@ -7,6 +7,7 @@ import { modelFor, pdfToText } from "./llm";
 import { DATA_DIR, all, get, run } from "./db";
 import { getProfile, getSettings, saveProfile, saveSettings, type Platform, type Search } from "./config";
 import { saveAnswer } from "./answers";
+import { startWorker, stopWorker } from "./workerProc";
 
 const str = (f: FormData, k: string) => String(f.get(k) ?? "").trim();
 const num = (f: FormData, k: string, d = 0) => (Number.isFinite(Number(f.get(k))) && f.get(k) !== "" ? Number(f.get(k)) : d);
@@ -16,6 +17,21 @@ const list = (f: FormData, k: string) => str(f, k).split(/[\n,]/).map((x) => x.t
 
 export async function setPaused(paused: boolean) {
   saveSettings({ paused });
+  revalidatePath("/");
+}
+
+/** "Start applying": un-pause, and launch the worker if it isn't running. */
+export async function startApplying() {
+  saveSettings({ paused: false });
+  startWorker();
+  await new Promise((r) => setTimeout(r, 1500));
+  revalidatePath("/");
+}
+
+/** "Stop": ends the worker process and closes the agent's Chrome. */
+export async function stopApplying() {
+  stopWorker();
+  await new Promise((r) => setTimeout(r, 1500));
   revalidatePath("/");
 }
 

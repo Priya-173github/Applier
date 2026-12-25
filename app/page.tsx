@@ -2,7 +2,8 @@ import Link from "next/link";
 import { all, appliedToday, get } from "@/lib/db";
 import { getPlatformStatus, getProfile, getSettings, getWorkerStatus, type Platform } from "@/lib/config";
 import { modelFor, provider } from "@/lib/llm";
-import { setPaused } from "@/lib/actions";
+import { setPaused, startApplying, stopApplying } from "@/lib/actions";
+import { workerPid } from "@/lib/workerProc";
 import AutoRefresh from "@/components/AutoRefresh";
 import PageHead from "@/components/PageHead";
 import Icon from "@/components/Icon";
@@ -19,7 +20,8 @@ export default function Today() {
   const s = getSettings();
   const p = getProfile();
   const w = getWorkerStatus();
-  const alive = !!w && Date.now() - new Date(w.heartbeat).getTime() < 3 * 60_000;
+  const running = !!workerPid();
+  const alive = running && !!w;
   const SITES: [Platform, string][] = [["linkedin", "LinkedIn"], ["wellfound", "Wellfound"], ["hirist", "Hirist"], ["shine", "Shine"]];
   const siteNow = SITES.filter(([p]) => (s.enabledPlatforms ?? []).includes(p)).map(([p, label]) => {
     const st = getPlatformStatus(p);
@@ -51,7 +53,7 @@ export default function Today() {
     "SELECT * FROM events ORDER BY id DESC LIMIT 14",
   );
 
-  const state = s.paused ? "Paused" : !alive ? "Offline" : done >= s.dailyTarget ? "Done for today" : w!.state[0].toUpperCase() + w!.state.slice(1);
+  const state = !running ? "Stopped" : s.paused ? "Paused" : !alive ? "Starting" : done >= s.dailyTarget ? "Done for today" : w!.state[0].toUpperCase() + w!.state.slice(1);
   const headline =
     done >= s.dailyTarget ? "Today's target is done." :
     done === 0 ? `Ready to apply to ${s.dailyTarget} jobs today.` :
@@ -75,7 +77,7 @@ export default function Today() {
           <section className="card">
             <div className="hero-meta">
               <span className="who"><span className="orb" style={{ width: 14, height: 14 }} /><b>Agent</b> · checked {found} jobs today across {s.searches.length} searches</span>
-              <span className={`pill ${state === "Paused" || state === "Offline" ? "" : "good"}`}>{state}</span>
+              <span className={`pill ${state === "Paused" || state === "Stopped" ? "" : "good"}`}>{state}</span>
             </div>
             <h2 className="hero">{headline}</h2>
             <p className="hero-sub">
@@ -107,7 +109,12 @@ export default function Today() {
             </div>
 
             <div className="actions">
-              <form action={setPaused.bind(null, !s.paused)}><button>{s.paused ? <><Icon name="play" size={13} /> Start applying</> : <><Icon name="pause" size={13} /> Pause</>}</button></form>
+              {!running || s.paused ? (
+                <form action={startApplying}><button><Icon name="play" size={13} /> Start applying</button></form>
+              ) : (
+                <form action={setPaused.bind(null, true)}><button><Icon name="pause" size={13} /> Pause</button></form>
+              )}
+              {running ? <form action={stopApplying}><button className="secondary">Stop worker</button></form> : null}
               <Link href="/actions-needed" className="btn secondary">Answer questions{openActions ? ` (${openActions})` : ""}</Link>
               <Link href="/settings" className="btn secondary" style={{ border: 0 }}>Adjust settings</Link>
             </div>
