@@ -10,7 +10,10 @@ export interface Search {
 
 export interface Settings {
   paused: boolean;
+  /** Total applications per day = the sum of `siteTargets` over the ticked sites (computed, not stored). */
   dailyTarget: number;
+  /** Applications per day on each site (job counts). */
+  siteTargets: Record<Platform, number>;
   /** Share of the daily target per platform, in percent. Platforms not built yet are ignored. */
   platformSplit: Record<Platform, number>;
   /** Which sites the worker applies on (ticked in Settings). */
@@ -49,6 +52,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   paused: true,
   dailyTarget: 30,
+  siteTargets: { linkedin: 10, indeed: 0, hirist: 10, wellfound: 10, shine: 10 },
   platformSplit: { linkedin: 100, indeed: 0, hirist: 0, wellfound: 0, shine: 0 },
   enabledPlatforms: ["linkedin", "wellfound", "hirist", "shine"],
   shine: {
@@ -121,7 +125,15 @@ export const DEFAULT_PROFILE: Profile = {
   highestEducation: "", facts: "", resumeText: "", resumePath: "",
 };
 
-export const getSettings = (): Settings => ({ ...DEFAULT_SETTINGS, ...kvGet<Partial<Settings>>("settings", {}) });
+export const getSettings = (): Settings => {
+  const saved = kvGet<Partial<Settings>>("settings", {});
+  const s: Settings = { ...DEFAULT_SETTINGS, ...saved };
+  // Older settings stored a % split; the numbers typed there were meant as jobs per site.
+  if (!saved.siteTargets && saved.platformSplit) s.siteTargets = { ...DEFAULT_SETTINGS.siteTargets, ...saved.platformSplit };
+  const on = s.enabledPlatforms ?? ["linkedin", "wellfound", "hirist", "shine"];
+  s.dailyTarget = on.reduce((n, p) => n + (s.siteTargets[p] ?? 0), 0);
+  return s;
+};
 export const saveSettings = (s: Partial<Settings>) => kvSet("settings", { ...getSettings(), ...s });
 /** True when the company is on your Top companies list ("Amazon" matches "Amazon Development Centre India"). */
 export function isTopCompany(company: string, s: Settings): boolean {

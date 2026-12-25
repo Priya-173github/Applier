@@ -21,15 +21,14 @@ import { applyHirist } from "./hirist/apply";
 import { discoverShine } from "./shine/discover";
 import { applyShine } from "./shine/apply";
 
-/** Platforms with a working agent. Others in platformSplit are ignored until built. */
+/** Platforms with a working agent. Others in siteTargets are ignored until built. */
 const BUILT: Platform[] = ["linkedin", "wellfound", "hirist", "shine"];
 const isOn = (s: Settings, p: Platform) => (s.enabledPlatforms ?? BUILT).includes(p);
 const today = () => new Date().toLocaleDateString("en-CA");
 
+/** Jobs per day for this site, as set in Settings (0 when the site isn't ticked). */
 function targetFor(platform: Platform, s: Settings) {
-  const on = BUILT.filter((p) => isOn(s, p));
-  const totalShare = on.reduce((n, p) => n + (s.platformSplit[p] ?? 0), 0) || 1;
-  return Math.round((s.dailyTarget * (s.platformSplit[platform] ?? 0)) / totalShare);
+  return isOn(s, platform) ? (s.siteTargets[platform] ?? 0) : 0;
 }
 
 async function scorePending(s: Settings, platform: Platform) {

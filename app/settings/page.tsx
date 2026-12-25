@@ -16,10 +16,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
         <div className="card">
           <h3>Daily target</h3>
           <div className="row">
-            <div><label>Applications per day (total)</label>
-              <select name="dailyTarget" defaultValue={String(s.dailyTarget)}>
-                {[10, 20, 30, 40, 60, 90, 120].map((n) => <option key={n}>{n}</option>)}
-              </select></div>
+            <div><label>Applications per day (total of the ticked sites below)</label><input readOnly value={s.dailyTarget} /></div>
             <div><label>Minimum match score (%)</label><input name="minScore" type="number" min={0} max={100} defaultValue={s.minScore} /></div>
           </div>
           <label>Apply on</label>
@@ -28,10 +25,10 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
               <label key={p}><input type="checkbox" name={`on_${p}`} defaultChecked={(s.enabledPlatforms ?? ["linkedin", "wellfound", "hirist", "shine"]).includes(p)} /> {name}</label>
             ))}
           </div>
-          <label>Split between platforms (%). The daily target is shared among the ticked sites in these proportions (Indeed isn't built yet).</label>
+          <label>Applications per day on each site (unticked sites don't count)</label>
           <div className="row">
-            {(["linkedin", "indeed", "hirist", "wellfound", "shine"] as const).map((p) => (
-              <div key={p}><label>{p}</label><input name={`split_${p}`} type="number" min={0} max={100} defaultValue={s.platformSplit[p] ?? 0} /></div>
+            {([["linkedin", "LinkedIn"], ["wellfound", "Wellfound"], ["hirist", "Hirist"], ["shine", "Shine"]] as const).map(([p, name]) => (
+              <div key={p}><label>{name}</label><input name={`target_${p}`} type="number" min={0} max={200} defaultValue={s.siteTargets[p] ?? 0} /></div>
             ))}
           </div>
         </div>

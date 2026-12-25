@@ -114,11 +114,10 @@ export async function updateSettings(form: FormData) {
     .filter((p) => p[0])
     .map(([keywords, location = "", remote = ""]) => ({ keywords, location, remoteOnly: /^(remote|yes|true)$/i.test(remote) }));
   const split = {} as Record<Platform, number>;
-  for (const p of ["linkedin", "indeed", "hirist", "wellfound", "shine"] as Platform[]) split[p] = num(form, `split_${p}`);
+  for (const p of ["linkedin", "indeed", "hirist", "wellfound", "shine"] as Platform[]) split[p] = Math.max(0, num(form, `target_${p}`));
   const cur = getSettings();
   saveSettings({
-    dailyTarget: Math.max(1, num(form, "dailyTarget", cur.dailyTarget)),
-    platformSplit: split,
+    siteTargets: split,
     enabledPlatforms: (["linkedin", "wellfound", "hirist", "shine"] as const).filter((p) => form.get(`on_${p}`) === "on"),
     minScore: num(form, "minScore", cur.minScore),
     earlyApply: { enabled: form.get("earlyEnabled") === "on", maxPostedHours: num(form, "maxPostedHours", 72), maxApplicants: num(form, "maxApplicants", 100) },
