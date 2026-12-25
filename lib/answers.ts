@@ -24,8 +24,29 @@ export function matchOption(value: string, options: string[]): string | null {
     options.find((o) => o.trim().toLowerCase() === v) ??
     options.find((o) => o.trim().toLowerCase().startsWith(v) || v.startsWith(o.trim().toLowerCase())) ??
     options.find((o) => o.toLowerCase().includes(v)) ??
+    numericOption(value, options) ??
     null
   );
+}
+
+/** "1800000" -> "Rs 18 - 20 Lakh / Yr"; "1 year 6 months" -> "1 yrs". */
+function numericOption(value: string, options: string[]): string | null {
+  const yrs = value.match(/(\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\D+(\d+)\s*months?)?/i);
+  const lpa = value.match(/(\d+(?:\.\d+)?)\s*(?:lpa|lakhs?|lacs?)/i);
+  let v = yrs ? Number(yrs[1]) + (yrs[2] ? Number(yrs[2]) / 12 : 0) : lpa ? Number(lpa[1]) * 100000 : Number(value.replace(/[, ]|rs\.?|inr|₹/gi, ""));
+  if (!Number.isFinite(v)) return null;
+  const lakh = options.some((o) => /lakh|lac|lpa/i.test(o));
+  if (lakh && v >= 1000) v = v / 100000;
+  let best: string | null = null, bestLo = -Infinity;
+  for (const o of options) {
+    if (lakh && !/lakh|lac|lpa/i.test(o)) continue;
+    const nums = (o.match(/\d+(?:\.\d+)?/g) ?? []).map(Number);
+    if (!nums.length) continue;
+    const [lo, hi] = [nums[0], nums[1] ?? nums[0]];
+    if (nums.length > 1 && v >= lo && v < hi) return o;
+    if (lo <= v && lo > bestLo) { best = o; bestLo = lo; } // closest single value / range start below v
+  }
+  return best;
 }
 
 /** Answers that come straight from the profile without asking the model. */

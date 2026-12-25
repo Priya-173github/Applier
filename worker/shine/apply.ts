@@ -6,11 +6,13 @@ import { raiseShineLogin, readShineJob, shineLoginUrl } from "./discover";
 
 type SJob = { id: number; external_id: string; url: string; title: string; company: string };
 
-const SENT = /applied successfully|application (sent|submitted|successful)|successfully applied|you have (already )?applied|thank(s| you) for applying|applied to this job/i;
+const SENT = /applied successfully|application (sent|submitted|successful)|successfully applied|you have (already )?applied|thank(s| you) for applying|applied to this job|^applied to \S|^applied\s*·/i;
 const NEXT = /^(submit|apply|send|continue|next|save (and|&) (continue|apply)|done|proceed)$/i;
 
 async function isApplied(page: Page): Promise<boolean> {
   if (await page.getByText(SENT).first().isVisible().catch(() => false)) return true;
+  // Shine's badge after applying: "✓ Applied · just now" (a span, not a button), or class *appliedTime*.
+  if (await page.locator("[class*=appliedTime], [class*=success-toast]").first().isVisible().catch(() => false)) return true;
   return page.getByRole("button", { name: /^applied$/i }).or(page.getByRole("link", { name: /^applied$/i })).first().isVisible().catch(() => false);
 }
 

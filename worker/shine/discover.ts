@@ -80,7 +80,8 @@ export async function readShineJob(page: Page, url: string) {
     const location = m?.[2]?.trim() ?? (text.match(/LOCATION\s*\n\s*(.+)/)?.[1] ?? "");
     const experience = text.match(/EXPERIENCE\s*\n\s*(.+)/)?.[1] ?? "";
     const labels = Array.from(document.querySelectorAll("button, a")).filter((b) => !inNav(b)).map((b) => (b as HTMLElement).innerText.trim());
-    const applied = labels.some((t) => /^applied$|^already applied$/i.test(t)) || /you have (already )?applied/i.test(text);
+    const applied = labels.some((t) => /^applied$|^already applied$/i.test(t)) || /you have (already )?applied/i.test(text)
+      || !!document.querySelector("[class*=appliedTime]");
     const canApply = labels.some((t) => /^apply( now)?$/i.test(t));
     const external = labels.some((t) => /apply on company (site|website)|company website/i.test(t));
     const gone = !title || /\b404\b|page not found|job (has )?(expired|closed)|no longer (available|accepting)/i.test(`${title} ${text.slice(0, 600)}`);

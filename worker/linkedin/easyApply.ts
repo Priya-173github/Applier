@@ -40,7 +40,25 @@ async function labelOf(el: Locator): Promise<{ label: string; required: boolean 
       const group = e.closest("[data-test-form-element], .fb-dash-form-element, .jobs-easy-apply-form-element, fieldset");
       label = (group?.querySelector("label, legend, span") as HTMLElement | null)?.innerText ?? "";
     }
-    const required = e.required || e.getAttribute("aria-required") === "true" || /\*/.test(label);
+    let required = e.required || e.getAttribute("aria-required") === "true" || /\*/.test(label);
+    if (!label) {
+      // Grid rows like Shine's "Flutter [Select Years]": the row's text sits beside the field's wrapper,
+      // and the question ("Specify your experience for each of these skills*") is above the grid.
+      let n: Element | null = e;
+      for (let i = 0; i < 3 && n && !label; i++, n = n.parentElement) {
+        const prev = n.previousElementSibling as HTMLElement | null;
+        const t = prev && !prev.querySelector("input, select, textarea") ? prev.innerText.trim() : "";
+        if (t && t.length < 80) label = t;
+      }
+      if (label) {
+        let q: HTMLElement | null = null;
+        for (let a = e.parentElement; a && !q && a !== document.body; a = a.parentElement)
+          q = a.querySelector(":scope > label, :scope > legend") as HTMLElement | null;
+        const qt = q?.innerText.trim() ?? "";
+        if (/\*/.test(qt)) required = true;
+        label = /experience|years/i.test(qt) ? `How many years of experience do you have with ${label}?` : qt ? `${qt.replace(/\*$/, "")} - ${label}` : label;
+      }
+    }
     return { label, required };
   }).then((r) => ({ label: clean(r.label), required: r.required }));
 }
@@ -135,9 +153,10 @@ export async function fillStep(page: Page, modal: Locator, job: Job, answers: Ap
     const opts = await el.locator("option").evaluateAll((os) =>
       os.map((o) => ({ text: (o as HTMLOptionElement).text.trim(), value: (o as HTMLOptionElement).value, selected: (o as HTMLOptionElement).selected })),
     );
-    const real = opts.filter((o) => o.value && !/^select an option$/i.test(o.text));
+    const placeholder = (t: string) => /^(select|choose|please select|--)\b/i.test(t);
+    const real = opts.filter((o) => o.value && !placeholder(o.text));
     const current = opts.find((o) => o.selected);
-    if (current && current.value && !/^select an option$/i.test(current.text)) continue;
+    if (current && current.value && !placeholder(current.text)) continue;
     const value = await ask(label, "select", real.map((o) => o.text), required);
     if (value == null) continue;
     await el.selectOption({ label: value }).catch(() => {});
