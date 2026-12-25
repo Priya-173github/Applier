@@ -36,16 +36,21 @@ export default function ActionsNeeded() {
         return (
           <div key={item.id} className="card">
             <div className="hero-meta"><span>
-              {item.kind === "question" ? "Question" : item.kind} ·{" "}
+              {item.kind === "question" ? "Question" : item.kind === "manual" ? "Top company" : item.kind} ·{" "}
               {jobs.filter((j) => j.job_id).map((j, i) => (
                 <span key={j.id}>{i > 0 && ", "}<Link href={`/jobs/${j.job_id}`}>{j.title} @ {j.company}</Link></span>
               ))}
-            </span><span className={`pill ${item.kind === "login" ? "failed" : "action_needed"}`}>{item.kind === "question" ? (jobs.length > 1 ? `${jobs.length} jobs waiting` : "1 job waiting") : item.kind}</span></div>
-            <p className="quote">“{item.question}”</p>
+            </span><span className={`pill ${item.kind === "login" ? "failed" : "action_needed"}`}>{item.kind === "question" ? (jobs.length > 1 ? `${jobs.length} jobs waiting` : "1 job waiting") : item.kind === "manual" ? "apply yourself" : item.kind}</span></div>
+            {item.kind === "manual" ? (
+              <p className="quote">{item.question.replace(/\s*Open the job.*$/, "")}{" "}
+                {item.question.match(/https?:\S+/) ? <a href={item.question.match(/https?:\S+/)![0]} target="_blank" rel="noreferrer">Open the job ↗</a> : null}</p>
+            ) : <p className="quote">“{item.question}”</p>}
             {item.note && <p className="small" style={{ color: "var(--warn)" }}>{item.note}</p>}
             <form action={answerAction}>
               <input type="hidden" name="id" value={item.id} />
-              {item.kind !== "question" ? (
+              {item.kind === "manual" ? (
+                <button><Icon name="send" size={14} /> I applied</button>
+              ) : item.kind !== "question" ? (
                 <button>Done</button>
               ) : options.length > 0 && item.field_type !== "checkbox" ? (
                 <div className="chips">
@@ -63,7 +68,7 @@ export default function ActionsNeeded() {
             </form>
             {item.kind !== "question" && <form action={skipAction} className="actions">
               <input type="hidden" name="id" value={item.id} />
-              <button className="secondary" name="skipJob" value="1">Dismiss</button>
+              <button className="secondary" name="skipJob" value="1">{item.kind === "manual" ? "Not interested" : "Dismiss"}</button>
             </form>}
             {item.screenshot && (
               <details style={{ marginTop: 8 }}><summary className="small muted">Screenshot</summary><img className="shot" src={`/shots/${item.screenshot}`} alt="" /></details>

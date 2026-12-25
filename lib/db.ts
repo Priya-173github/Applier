@@ -46,7 +46,7 @@ function open(): DatabaseSync {
     CREATE TABLE IF NOT EXISTS action_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       job_id INTEGER,
-      kind TEXT NOT NULL,            -- question | login | captcha | error
+      kind TEXT NOT NULL,            -- question | login | captcha | error | manual (apply yourself on the company site)
       question TEXT,
       field_type TEXT,               -- text | number | select | radio | checkbox | textarea
       options_json TEXT,
@@ -77,6 +77,10 @@ function open(): DatabaseSync {
   // Answer bank: who wrote each answer ('user' = you, 'auto' = written by the AI and saved for reuse).
   const cols = (db.prepare("PRAGMA table_info(answers)").all() as { name: string }[]).map((c) => c.name);
   if (!cols.includes("source")) db.exec("ALTER TABLE answers ADD COLUMN source TEXT NOT NULL DEFAULT 'user'");
+  // Jobs: hiring signals seen on the posting ("hiring team", "actively reviewing") and a ranking multiplier.
+  const jcols = (db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[]).map((c) => c.name);
+  if (!jcols.includes("signals")) db.exec("ALTER TABLE jobs ADD COLUMN signals TEXT");
+  if (!jcols.includes("priority")) db.exec("ALTER TABLE jobs ADD COLUMN priority REAL NOT NULL DEFAULT 1");
   return db;
 }
 

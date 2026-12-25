@@ -75,6 +75,10 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
             <div><label>Exclude companies (comma or new line)</label><textarea name="excludeCompanies" defaultValue={s.excludeCompanies.join("\n")} /></div>
             <div><label>Exclude titles containing</label><textarea name="excludeTitleKeywords" defaultValue={s.excludeTitleKeywords.join("\n")} /></div>
           </div>
+          <div className="row">
+            <div><label>Top companies (comma or new line): searched on LinkedIn, applied to first; company-site jobs go to Action needed</label><textarea name="topCompanies" defaultValue={(s.topCompanies ?? []).join("\n")} /></div>
+            <div style={{ maxWidth: 260 }}><label>Top companies may be this many points below the minimum match</label><input name="topCompanyBonus" type="number" min={0} max={50} defaultValue={s.topCompanyBonus ?? 10} /></div>
+          </div>
         </div>
 
         <div className="card" style={{ marginTop: 18 }}>

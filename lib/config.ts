@@ -23,6 +23,10 @@ export interface Settings {
   generalFeeds: boolean;
   searches: Search[];
   excludeCompanies: string[];
+  /** Companies you most want: searched on LinkedIn, ranked first, and allowed `topCompanyBonus` points below minScore.
+   *  Their company-site jobs go to Action needed (with the link) instead of being skipped. */
+  topCompanies: string[];
+  topCompanyBonus: number;
   excludeTitleKeywords: string[];
   /** LinkedIn experience-level filter: only Entry level + Associate jobs. */
   entryLevelOnly: boolean;
@@ -57,6 +61,8 @@ export const DEFAULT_SETTINGS: Settings = {
   generalFeeds: true,
   searches: [{ keywords: "Software Engineer", location: "India" }],
   excludeCompanies: [],
+  topCompanies: ["Amazon", "Microsoft", "Google", "Flipkart", "Swiggy", "Zomato", "PhonePe", "Razorpay", "Paytm", "CRED", "Meesho", "Atlassian", "Adobe"],
+  topCompanyBonus: 10,
   excludeTitleKeywords: ["intern", "principal", "director"],
   entryLevelOnly: true,
   maxYearsRequired: 3,
@@ -117,6 +123,14 @@ export const DEFAULT_PROFILE: Profile = {
 
 export const getSettings = (): Settings => ({ ...DEFAULT_SETTINGS, ...kvGet<Partial<Settings>>("settings", {}) });
 export const saveSettings = (s: Partial<Settings>) => kvSet("settings", { ...getSettings(), ...s });
+/** True when the company is on your Top companies list ("Amazon" matches "Amazon Development Centre India"). */
+export function isTopCompany(company: string, s: Settings): boolean {
+  const c = ` ${company.toLowerCase().replace(/[^a-z0-9]+/g, " ")} `;
+  return (s.topCompanies ?? []).some((t) => {
+    const k = t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    return !!k && c.includes(` ${k} `);
+  });
+}
 export const getProfile = (): Profile => ({ ...DEFAULT_PROFILE, ...kvGet<Partial<Profile>>("profile", {}) });
 export const saveProfile = (p: Partial<Profile>) => kvSet("profile", { ...getProfile(), ...p });
 

@@ -1,6 +1,6 @@
 import type { Page } from "playwright";
 import { get, kvGet, kvSet, logEvent, run } from "../../lib/db";
-import type { Search, Settings } from "../../lib/config";
+import { isTopCompany, type Search, type Settings } from "../../lib/config";
 import { pause, saveHtml, screenshot } from "../browser";
 import { ensureLoggedIn } from "./session";
 
@@ -26,6 +26,25 @@ function searchSource(s: Search, settings: Settings): Source {
       const hours = settings.earlyApply.enabled ? settings.earlyApply.maxPostedHours : 24 * 14;
       u.searchParams.set("f_TPR", `r${Math.round(hours * 3600)}`);
       if (s.remoteOnly) u.searchParams.set("f_WT", "2");
+      u.searchParams.set("sortBy", "DD");
+      if (start) u.searchParams.set("start", String(start));
+      return u.toString();
+    },
+  };
+}
+
+/** One search per Top company: their developer/engineer jobs, Easy Apply or not (most big companies
+ *  apply on their own site; those go to Action needed with the link). */
+function topCompanySource(company: string, settings: Settings): Source {
+  const location = settings.searches[0]?.location || "India";
+  return {
+    label: `top company "${company}"`,
+    url: (start) => {
+      const u = new URL("https://www.linkedin.com/jobs/search/");
+      u.searchParams.set("keywords", `${company} software engineer OR developer jobs in ${location}`);
+      u.searchParams.set("location", location);
+      if (settings.entryLevelOnly) u.searchParams.set("f_E", "2,3");
+      u.searchParams.set("f_TPR", `r${14 * 24 * 3600}`);
       u.searchParams.set("sortBy", "DD");
       if (start) u.searchParams.set("start", String(start));
       return u.toString();
@@ -180,7 +199,13 @@ export async function readJob(page: Page, id: string) {
     const external = !easy && buttons.some((t) => /^apply$/i.test(t));
     const alreadyApplied = /Applied\s+\d+\s+\w+\s+ago|Application submitted/i.test(topCard + " " + buttons.join(" "));
     const location = topCard.split("·")[0]?.trim().slice(0, 120) ?? "";
-    return { title, company, topCard, description, easy, external, alreadyApplied, location };
+    // Signs that someone is actually reading applications.
+    const mainText = (document.querySelector("main") as HTMLElement | null)?.innerText ?? "";
+    const signals = [
+      /meet the hiring team|job poster/i.test(mainText) ? "hiring team" : "",
+      /actively (reviewing applicants|recruiting|hiring)/i.test(mainText) ? "actively reviewing" : "",
+    ].filter(Boolean).join(", ");
+    return { title, company, topCard, description, easy, external, alreadyApplied, location, signals };
   });
 }
 
@@ -196,7 +221,11 @@ export async function discoverLinkedIn(page: Page, settings: Settings, want: num
   const excludedCompanies = settings.excludeCompanies.map((c) => c.toLowerCase());
   const excludedWords = settings.excludeTitleKeywords.map((w) => w.toLowerCase());
 
-  const sources = [...(settings.generalFeeds ? GENERAL_FEEDS : []), ...settings.searches.map((x) => searchSource(x, settings))];
+  const sources = [
+    ...(settings.topCompanies ?? []).map((c) => topCompanySource(c, settings)),
+    ...(settings.generalFeeds ? GENERAL_FEEDS : []),
+    ...settings.searches.map((x) => searchSource(x, settings)),
+  ];
   const today = new Date().toLocaleDateString("en-CA");
   // Continue where the last round stopped (same day), so pages already read aren't loaded again.
   const cursor = kvGet<{ date: string; label: string; start: number } | null>("linkedin:cursor", null);
@@ -250,20 +279,21 @@ export async function discoverLinkedIn(page: Page, settings: Settings, want: num
           const applicants = parseApplicants(j.topCard);
           let status = "discovered";
           let reason: string | null = null;
+          const top = isTopCompany(j.company, settings);
           if (j.alreadyApplied) [status, reason] = ["skipped", "Already applied"];
-          else if (settings.easyApplyOnly && !j.easy) [status, reason] = ["skipped", "Not Easy Apply"];
+          else if (settings.easyApplyOnly && !j.easy && !top) [status, reason] = ["skipped", "Not Easy Apply"];
           else if (excludedCompanies.some((c) => j.company.toLowerCase().includes(c))) [status, reason] = ["skipped", "Excluded company"];
           else if (excludedWords.some((w) => wordMatch(j.title, w)))
             [status, reason] = ["skipped", `Excluded title keyword (${excludedWords.find((w) => wordMatch(j.title, w))})`];
           else if (settings.maxYearsRequired > 0 && (requiredYears(j.description) ?? 0) > settings.maxYearsRequired)
             [status, reason] = ["skipped", `Asks for ${requiredYears(j.description)}+ years`];
-          else if (settings.earlyApply.enabled && applicants != null && applicants > settings.earlyApply.maxApplicants)
+          else if (settings.earlyApply.enabled && applicants != null && applicants > settings.earlyApply.maxApplicants && !top)
             [status, reason] = ["skipped", `Too many applicants (${applicants})`];
           run(
-            `INSERT OR IGNORE INTO jobs(platform, external_id, url, title, company, location, description, posted_text, posted_hours, applicants, apply_type, status, reason)
-             VALUES('linkedin', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT OR IGNORE INTO jobs(platform, external_id, url, title, company, location, description, posted_text, posted_hours, applicants, apply_type, status, reason, signals)
+             VALUES('linkedin', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             id, `https://www.linkedin.com/jobs/view/${id}/`, j.title, j.company, j.location, j.description,
-            j.topCard.slice(0, 300), postedHours, applicants, j.easy ? "easy" : j.external ? "external" : "unknown", status, reason,
+            j.topCard.slice(0, 300), postedHours, applicants, j.easy ? "easy" : j.external ? "external" : "unknown", status, reason, j.signals || null,
           );
           if (status === "discovered") {
             added++;

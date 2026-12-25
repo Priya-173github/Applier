@@ -56,6 +56,10 @@ export async function answerAction(form: FormData) {
     run("UPDATE action_items SET status = 'resolved', answer = ? WHERE status = 'open' AND kind = 'question' AND lower(question) = lower(?)", answer, item.question);
     const jobs = all<{ job_id: number }>("SELECT DISTINCT job_id FROM action_items WHERE lower(question) = lower(?) AND job_id IS NOT NULL", item.question);
     jobs.forEach((j) => requeueIfClear(j.job_id));
+  } else if (item.kind === "manual") {
+    // You applied yourself on the company site.
+    run("UPDATE action_items SET status = 'resolved', answer = 'applied' WHERE id = ?", id);
+    if (item.job_id) run("UPDATE jobs SET status = 'applied', reason = 'Applied on the company site', applied_at = datetime('now'), updated_at = datetime('now') WHERE id = ?", item.job_id);
   } else {
     run("UPDATE action_items SET status = 'resolved', answer = ? WHERE id = ?", answer || "done", id);
     requeueIfClear(item.job_id);
@@ -122,6 +126,8 @@ export async function updateSettings(form: FormData) {
     generalFeeds: form.get("generalFeeds") === "on",
     searches,
     excludeCompanies: list(form, "excludeCompanies"),
+    topCompanies: list(form, "topCompanies"),
+    topCompanyBonus: num(form, "topCompanyBonus", 10),
     excludeTitleKeywords: list(form, "excludeTitleKeywords"),
     entryLevelOnly: form.get("entryLevelOnly") === "on",
     maxYearsRequired: Math.max(0, num(form, "maxYearsRequired", 3)),

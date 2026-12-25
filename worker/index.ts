@@ -8,7 +8,7 @@ else if (fs.existsSync(".env")) process.loadEnvFile(".env");
 
 import type { BrowserContext, Page } from "playwright";
 import { all, appliedToday, companiesAppliedToday, companyKey, get, kvGet, kvSet, logEvent, run } from "../lib/db";
-import { getProfile, getSettings, setWorkerStatus, type Platform, type Settings } from "../lib/config";
+import { getProfile, getSettings, isTopCompany, setWorkerStatus, type Platform, type Settings } from "../lib/config";
 import { modelFor, scoreJob } from "../lib/llm";
 import { openBrowser, rand, saveHtml, screenshot, setFastMode, sleep } from "./browser";
 import { discoverLinkedIn } from "./linkedin/discover";
@@ -62,12 +62,18 @@ async function scoreOne(s: Settings, profile: ReturnType<typeof getProfile>, j: 
     try {
       const r = await scoreJob(modelFor("scoring", s.scoringModel), profile, j);
       const score = Math.round(r.score);
-      const ok = score >= s.minScore;
+      // Top companies get a lower bar and go to the front of the queue; a visible recruiter / "actively
+      // reviewing" also moves a job up.
+      const top = isTopCompany(j.company, s);
+      const min = top ? Math.max(0, s.minScore - (s.topCompanyBonus ?? 10)) : s.minScore;
+      const ok = score >= min;
+      const signals = get<{ signals: string | null }>("SELECT signals FROM jobs WHERE id = ?", j.id)?.signals ?? "";
+      const priority = (top ? 1.3 : 1) * (/hiring team/.test(signals) ? 1.1 : 1) * (/actively/.test(signals) ? 1.1 : 1);
       run(
-        "UPDATE jobs SET score = ?, score_json = ?, status = ?, reason = ?, updated_at = datetime('now') WHERE id = ?",
-        score, JSON.stringify(r), ok ? "queued" : "skipped", ok ? null : `Match ${score}% is below ${s.minScore}%`, j.id,
+        "UPDATE jobs SET score = ?, score_json = ?, status = ?, reason = ?, priority = ?, updated_at = datetime('now') WHERE id = ?",
+        score, JSON.stringify(r), ok ? "queued" : "skipped", ok ? null : `Match ${score}% is below ${min}%`, priority, j.id,
       );
-      logEvent(`Scored ${score}% - ${j.title} @ ${j.company}${ok ? "" : " (skipped)"}`, j.id);
+      logEvent(`Scored ${score}% - ${j.title} @ ${j.company}${top ? " (top company)" : ""}${ok ? "" : " (skipped)"}`, j.id);
       return ok;
     } catch (e) {
       logEvent(`Scoring failed: ${(e as Error).message}`, j.id, "error");
@@ -78,10 +84,10 @@ async function scoreOne(s: Settings, profile: ReturnType<typeof getProfile>, j: 
 
 function nextJob(platform: Platform) {
   // Higher score first, boosted for fresh postings with few applicants ("early apply").
-  return get<{ id: number; external_id: string; url: string; title: string; company: string; attempts: number }>(
-    `SELECT id, external_id, url, title, company, attempts FROM jobs
+  return get<{ id: number; external_id: string; url: string; title: string; company: string; attempts: number; apply_type: string | null }>(
+    `SELECT id, external_id, url, title, company, attempts, apply_type FROM jobs
       WHERE platform = ? AND status = 'queued'
-      ORDER BY score
+      ORDER BY score * priority
         * (CASE WHEN posted_hours IS NOT NULL AND posted_hours <= 24 THEN 1.15 ELSE 1 END)
         * (CASE WHEN applicants IS NOT NULL AND applicants <= 25 THEN 1.15 ELSE 1 END) DESC,
         id DESC
@@ -174,6 +180,14 @@ async function tick(platform: Platform): Promise<number> {
     if (sameCompanyToday(job)) return;
     const done = appliedToday(platform);
     if (done >= target || kvGet(`limit:${platform}`, "") === today() || getSettings().paused) { stop = true; return; }
+    if (platform === "linkedin" && job.apply_type === "external") {
+      // A top company that applies on its own site: hand it to you with the link.
+      run("INSERT INTO action_items(job_id, kind, question) VALUES(?, 'manual', ?)", job.id,
+        `Top company: apply on ${job.company}'s own site. Open the job on LinkedIn and click Apply: ${job.url}`);
+      run("UPDATE jobs SET status = 'action_needed', reason = 'Apply on the company site (top company)', updated_at = datetime('now') WHERE id = ?", job.id);
+      logEvent(`Top company ${job.company}: ${job.title} applies on their own site; added to Action needed`, job.id);
+      return;
+    }
     status("applying", `${job.title} @ ${job.company} (${done}/${target} today)`);
     run("UPDATE jobs SET status = 'applying', attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?", job.id);
     let result;
@@ -231,7 +245,7 @@ async function tick(platform: Platform): Promise<number> {
     if (!j) return;
     status("scoring", `${j.title} @ ${j.company}`);
     if (!(await scoreOne(s, profile, j))) return;
-    const q = get<QueuedJob>("SELECT id, external_id, url, title, company, attempts FROM jobs WHERE id = ? AND status = 'queued'", j.id);
+    const q = get<QueuedJob>("SELECT id, external_id, url, title, company, attempts, apply_type FROM jobs WHERE id = ? AND status = 'queued'", j.id);
     if (q) await applyOne(q);
   };
   status("discovering", `reading the next ${BATCH} jobs`);
