@@ -26,13 +26,6 @@ function chatDrawer(page: Page): Locator {
 /** Short acknowledgements the bot sends between questions; never a question. */
 const FILLER = /^(got it|great|thanks?( you)?|thank you[^?]*|ok(ay)?|noted|perfect|awesome|hi\b[^?]*|hello\b[^?]*|kindly answer[^?]*)[.!]*$/i;
 
-/** The latest real question in the chat drawer (skips "Got it!" and the like). */
-async function lastBotMessage(drawer: Locator): Promise<string> {
-  const msgs = drawer.locator('[class*="botMsg" i], [class*="bot-msg" i], [class*="botItem" i]');
-  const texts = (await msgs.allInnerTexts().catch(() => [] as string[])).map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean);
-  for (let i = texts.length - 1; i >= 0; i--) if (!FILLER.test(texts[i])) return texts[i];
-  return "";
-}
 
 /** Upload your resume to any file field in the drawer / pop-up. Returns true when one was there. */
 async function uploadResume(scope: Locator): Promise<boolean> {
@@ -44,6 +37,30 @@ async function uploadResume(scope: Locator): Promise<boolean> {
   return true;
 }
 
+/**
+ * Naukri's chat wants the "Upload Resume" chip clicked; that opens a file picker, which gets your file.
+ * (Putting the file straight into the hidden field makes Naukri answer "File upload was unsuccessful".)
+ */
+async function uploadResumeInChat(page: Page, drawer: Locator): Promise<boolean> {
+  const p = getProfile().resumePath;
+  if (!p || !fs.existsSync(p)) return false;
+  const chip = drawer.locator('[class*="chip" i]:visible').filter({ hasText: /upload/i }).first();
+  if (await chip.isVisible().catch(() => false)) {
+    try {
+      const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 6000 }), chip.click()]);
+      await chooser.setFiles(p);
+      return true;
+    } catch { /* no picker opened: fall back to the file field */ }
+  }
+  return uploadResume(drawer);
+}
+
+/** All bot messages so far (text). */
+async function botTexts(drawer: Locator): Promise<string[]> {
+  return (await drawer.locator('[class*="botMsg" i], [class*="bot-msg" i], [class*="botItem" i]').allInnerTexts().catch(() => [] as string[]))
+    .map((t) => t.replace(/\s+/g, " ").trim());
+}
+
 async function botCount(drawer: Locator): Promise<number> {
   return drawer.locator('[class*="botMsg" i], [class*="bot-msg" i], [class*="botItem" i]').count();
 }
@@ -52,30 +69,55 @@ async function botCount(drawer: Locator): Promise<number> {
  * Answers the chat questions one by one. Returns unknown questions (to ask you) or [] when done.
  */
 async function answerChat(page: Page, job: NJob, jobInfo: { title: string; company: string; location?: string; description?: string },
-  answers: ApplyResult["answers"]): Promise<Unknown[]> {
-  let previous = "";
-  for (let q = 0; q < 20; q++) {
+  answers: ApplyResult["answers"], state: { resumeTries: number }): Promise<Unknown[]> {
+  let seen = 0; // bot messages already handled
+  let lastWasResume = false;
+  for (let q = 0; q < 25; q++) {
     const drawer = chatDrawer(page);
     if (!(await drawer.isVisible().catch(() => false)) || (await isApplied(page))) return [];
-    // Wait for a NEW question: right after an answer the old one is still the last message for a moment.
+    // Wait for a NEW question (by message count, so a repeated "Please upload your resume." still counts).
     let question = "";
     for (let w = 0; w < 20; w++) {
-      question = await lastBotMessage(drawer);
-      if (question && question !== previous) break;
+      const texts = await botTexts(drawer);
+      const real = texts.slice(seen).filter((t) => t && !FILLER.test(t));
+      if (real.length) { question = real[real.length - 1]; seen = texts.length; break; }
       if (await isApplied(page) || !(await drawer.isVisible().catch(() => false))) return [];
       await pause(400, 600);
     }
-    if (!question || question === previous) return []; // nothing new to answer
-    previous = question;
+    if (!question) {
+      // An upload that got no reply at all (e.g. the same file picked again): move on with "I'll do it later".
+      const later = drawer.locator('[class*="chip" i]:visible').filter({ hasText: /later|skip/i }).first();
+      if (lastWasResume && (await later.isVisible().catch(() => false))) {
+        await later.click().catch(() => {});
+        answers.push({ question: "Resume upload", answer: "I'll do it later (upload got no reply)", source: "profile" });
+        logEvent(`Naukri: resume upload got no reply; chose "I'll do it later"`, job.id, "warn");
+        lastWasResume = false;
+        await pause(1500, 2500);
+        continue;
+      }
+      return []; // nothing new to answer
+    }
+    lastWasResume = false;
 
-    // Resume request: upload your resume file and send it.
-    if (/\b(resume|cv)\b/i.test(question) && (await uploadResume(drawer))) {
-      answers.push({ question, answer: "(uploaded your resume)", source: "profile" });
-      logEvent(`Naukri: uploaded resume for "${question.slice(0, 80)}"`, job.id);
+    // Resume request: click "Upload Resume" and give the picker your file. After 2 failed tries,
+    // "I'll do it later" (it's a profile update; Naukri already has a resume) so the application goes on.
+    if (/\b(resume|cv)\b/i.test(question)) {
+      const later = drawer.locator('[class*="chip" i]:visible').filter({ hasText: /later|skip/i }).first();
+      state.resumeTries++;
+      lastWasResume = true;
+      const uploaded = state.resumeTries <= 2 && (await uploadResumeInChat(page, drawer));
+      if (uploaded) {
+        answers.push({ question, answer: "(uploaded your resume)", source: "profile" });
+        logEvent(`Naukri: uploaded resume (${getProfile().resumePath.split("/").pop()}) for "${question.slice(0, 80)}"`, job.id);
+        await pause(1500, 2500);
+        const send = drawer.locator('.send:not(.disabled) [class*="sendMsg" i]:visible').first();
+        if (await send.isVisible().catch(() => false)) await safeClick(send);
+      } else if (await later.isVisible().catch(() => false)) {
+        await later.click().catch(() => {});
+        answers.push({ question, answer: "I'll do it later (resume upload didn't go through)", source: "profile" });
+        logEvent(`Naukri: resume upload didn't go through; chose "I'll do it later"`, job.id, "warn");
+      } else return [];
       await pause(1500, 2500);
-      const send = drawer.locator('[class*="sendMsg" i]:visible, [class*="send-msg" i]:visible').or(drawer.getByRole("button", { name: /^(save|send|submit|upload|next|done)$/i })).first();
-      if (await send.isVisible().catch(() => false)) await safeClick(send);
-      await pause(1200, 2000);
       continue;
     }
 
@@ -164,11 +206,12 @@ export async function applyNaukri(page: Page, job: NJob): Promise<ApplyResult> {
   const row = get<{ location: string | null; description: string | null }>("SELECT location, description FROM jobs WHERE id = ?", job.id);
   const jobInfo = { title: job.title, company: job.company, location: row?.location ?? "", description: row?.description ?? "" };
 
+  const chatState = { resumeTries: 0 };
   // Questions: Naukri's chat drawer, or (some employers) a normal form in a pop-up.
   for (let step = 0; step < 4 && !(await isApplied(page)); step++) {
     let unknowns: Unknown[] = [];
     if (await chatDrawer(page).isVisible().catch(() => false)) {
-      unknowns = await answerChat(page, job, jobInfo, answers);
+      unknowns = await answerChat(page, job, jobInfo, answers, chatState);
     } else {
       const form = page.locator('[role="dialog"]:visible, [aria-modal="true"]:visible, [class*="modal" i]:visible')
         .filter({ has: page.locator("input:visible, textarea:visible, select:visible") }).last();
