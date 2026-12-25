@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { all, appliedToday, get } from "@/lib/db";
-import { getProfile, getSettings, getWorkerStatus, type Platform } from "@/lib/config";
+import { getPlatformStatus, getProfile, getSettings, getWorkerStatus, type Platform } from "@/lib/config";
 import { modelFor, provider } from "@/lib/llm";
 import { setPaused, startApplying, stopApplying } from "@/lib/actions";
 import { workerPid } from "@/lib/workerProc";
@@ -24,9 +24,12 @@ export default function Today() {
   const alive = running && !!w;
   const SITES: [Platform, string][] = [["linkedin", "LinkedIn"], ["wellfound", "Wellfound"], ["hirist", "Hirist"], ["shine", "Shine"]];
   // Applied today / jobs-per-day target for each ticked site.
-  const siteNow = SITES.filter(([p]) => (s.enabledPlatforms ?? []).includes(p)).map(([p, label]) => ({
-    p, label, done: appliedToday(p), target: s.siteTargets[p] ?? 0,
-  }));
+  const siteNow = SITES.filter(([p]) => (s.enabledPlatforms ?? []).includes(p)).map(([p, label]) => {
+    const st = getPlatformStatus(p);
+    const fresh = running && !!st && Date.now() - new Date(st.heartbeat).getTime() < 30 * 60_000;
+    const status = !running ? "Stopped" : fresh ? st!.detail.replace(new RegExp(`^${label}: `), "") || st!.state : "Starting…";
+    return { p, label, status, done: appliedToday(p), target: s.siteTargets[p] ?? 0 };
+  });
   const done = appliedToday();
   const left = Math.max(0, s.dailyTarget - done);
 
@@ -85,7 +88,7 @@ export default function Today() {
             </p>
             <ul className="lines inset" style={{ marginBottom: 14 }}>
               {siteNow.map((x) => (
-                <li key={x.p}><span className="lbl"><b>{x.label}</b></span><span className={`val ${x.done >= x.target ? "pos" : ""}`}>{x.done}/{x.target}</span></li>
+                <li key={x.p}><span className="lbl"><b>{x.label}</b><small>{x.status}</small></span><span className={`val ${x.done >= x.target ? "pos" : ""}`}>{x.done}/{x.target}</span></li>
               ))}
             </ul>
             <div className="progress" style={{ marginBottom: 18 }}><div style={{ width: `${Math.min(100, (done / s.dailyTarget) * 100)}%` }} /></div>
