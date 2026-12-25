@@ -20,9 +20,11 @@ import { discoverHirist } from "./hirist/discover";
 import { applyHirist } from "./hirist/apply";
 import { discoverShine } from "./shine/discover";
 import { applyShine } from "./shine/apply";
+import { discoverNaukri } from "./naukri/discover";
+import { applyNaukri } from "./naukri/apply";
 
 /** Platforms with a working agent. Others in siteTargets are ignored until built. */
-const BUILT: Platform[] = ["linkedin", "wellfound", "hirist", "shine"];
+const BUILT: Platform[] = ["linkedin", "wellfound", "hirist", "shine", "naukri"];
 const isOn = (s: Settings, p: Platform) => (s.enabledPlatforms ?? BUILT).includes(p);
 const today = () => new Date().toLocaleDateString("en-CA");
 
@@ -143,7 +145,7 @@ async function maybeCheckInbox() {
 }
 
 async function tick(platform: Platform): Promise<number> {
-  const name = { linkedin: "LinkedIn", wellfound: "Wellfound", hirist: "Hirist", indeed: "Indeed", shine: "Shine" }[platform];
+  const name = { linkedin: "LinkedIn", wellfound: "Wellfound", hirist: "Hirist", indeed: "Indeed", shine: "Shine", naukri: "Naukri" }[platform];
   const status = (state: Parameters<typeof setWorkerStatus>[0], detail: string) => setWorkerStatus(state, `${name}: ${detail}`, platform);
   await maybeCheckInbox(); // runs even when paused, every 15 min
   const s = getSettings();
@@ -179,7 +181,7 @@ async function tick(platform: Platform): Promise<number> {
     if (sameCompanyToday(job)) return;
     const done = appliedToday(platform);
     if (done >= target || kvGet(`limit:${platform}`, "") === today() || getSettings().paused) { stop = true; return; }
-    if (platform === "linkedin" && job.apply_type === "external") {
+    if (job.apply_type === "external") {
       // A top company that applies on its own site: hand it to you with the link.
       run("INSERT INTO action_items(job_id, kind, question) VALUES(?, 'manual', ?)", job.id,
         `Top company: apply on ${job.company}'s own site. Open the job on LinkedIn and click Apply: ${job.url}`);
@@ -191,7 +193,7 @@ async function tick(platform: Platform): Promise<number> {
     run("UPDATE jobs SET status = 'applying', attempts = attempts + 1, updated_at = datetime('now') WHERE id = ?", job.id);
     let result;
     try {
-      result = platform === "wellfound" ? await applyWellfound(page, job) : platform === "hirist" ? await applyHirist(page, job) : platform === "shine" ? await applyShine(page, job) : await easyApply(page, job);
+      result = platform === "wellfound" ? await applyWellfound(page, job) : platform === "hirist" ? await applyHirist(page, job) : platform === "shine" ? await applyShine(page, job) : platform === "naukri" ? await applyNaukri(page, job) : await easyApply(page, job);
     } catch (e) {
       // Unexpected error: keep a screenshot and page copy so it can be diagnosed.
       const shot = await screenshot(page, `error-${job.id}`).catch(() => undefined);
@@ -252,6 +254,7 @@ async function tick(platform: Platform): Promise<number> {
     platform === "wellfound" ? await discoverWellfound(page, s, BATCH, onFound)
     : platform === "hirist" ? await discoverHirist(page, s, BATCH, onFound)
     : platform === "shine" ? await discoverShine(page, s, BATCH, onFound)
+    : platform === "naukri" ? await discoverNaukri(page, s, BATCH, onFound)
     : await discoverLinkedIn(page, s, BATCH, onFound);
   logEvent(`${name}: read ${checked} new job(s), ${added} passed the filters, applied to ${applied}`);
   if (!checked) {

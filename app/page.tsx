@@ -22,7 +22,7 @@ export default function Today() {
   const w = getWorkerStatus();
   const running = !!workerPid();
   const alive = running && !!w;
-  const SITES: [Platform, string][] = [["linkedin", "LinkedIn"], ["wellfound", "Wellfound"], ["hirist", "Hirist"], ["shine", "Shine"]];
+  const SITES: [Platform, string][] = [["linkedin", "LinkedIn"], ["wellfound", "Wellfound"], ["hirist", "Hirist"], ["shine", "Shine"], ["naukri", "Naukri"]];
   // Applied today / jobs-per-day target for each ticked site.
   const siteNow = SITES.filter(([p]) => (s.enabledPlatforms ?? []).includes(p)).map(([p, label]) => {
     const st = getPlatformStatus(p);

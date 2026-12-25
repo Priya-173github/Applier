@@ -1,0 +1,168 @@
+import type { Locator, Page } from "playwright";
+import { get, logEvent, run } from "../../lib/db";
+import { resolveAnswer, matchOption } from "../../lib/answers";
+import { pause, safeClick, saveHtml, screenshot, typingDelay } from "../browser";
+import { fillStep, type ApplyResult, type Unknown } from "../linkedin/easyApply";
+import { naukriLoginNeeded, raiseNaukriLogin, readNaukriJob } from "./discover";
+
+type NJob = { id: number; external_id: string; url: string; title: string; company: string };
+
+const SENT = /successfully applied|you have successfully applied|applied successfully|application (sent|submitted)|thank(s| you) for applying|^applied to\b/i;
+const LIMIT = /daily (apply )?(quota|limit)|reached (the|your) (daily )?(limit|quota)|apply limit/i;
+
+async function isApplied(page: Page): Promise<boolean> {
+  if (await page.getByText(SENT).first().isVisible().catch(() => false)) return true;
+  if (await page.locator("#already-applied:visible, [class*='apply-message' i]:visible").first().isVisible().catch(() => false)) return true;
+  return page.locator("#apply-button:visible").filter({ hasText: /^\s*applied\s*$/i }).first().isVisible().catch(() => false);
+}
+
+/** Naukri's chat-style question drawer (one question at a time). */
+function chatDrawer(page: Page): Locator {
+  return page.locator('[class*="chatbot_Drawer" i]:visible, [class*="chatbot_drawer" i]:visible, [class*="chatbot-container" i]:visible').last();
+}
+
+/** The latest question in the chat drawer. */
+async function lastBotMessage(drawer: Locator): Promise<string> {
+  const msgs = drawer.locator('[class*="botMsg" i], [class*="bot-msg" i], [class*="botItem" i]');
+  const n = await msgs.count();
+  return n ? ((await msgs.nth(n - 1).innerText().catch(() => "")) || "").trim() : "";
+}
+
+async function botCount(drawer: Locator): Promise<number> {
+  return drawer.locator('[class*="botMsg" i], [class*="bot-msg" i], [class*="botItem" i]').count();
+}
+
+/**
+ * Answers the chat questions one by one. Returns unknown questions (to ask you) or [] when done.
+ */
+async function answerChat(page: Page, job: NJob, jobInfo: { title: string; company: string; location?: string; description?: string },
+  answers: ApplyResult["answers"]): Promise<Unknown[]> {
+  for (let q = 0; q < 20; q++) {
+    const drawer = chatDrawer(page);
+    if (!(await drawer.isVisible().catch(() => false)) || (await isApplied(page))) return [];
+    const question = (await lastBotMessage(drawer)).replace(/\s+/g, " ");
+    if (!question) { await pause(600, 900); continue; }
+
+    // Choices: radio buttons / checkboxes (with labels) or clickable chips.
+    const radios = drawer.locator('input[type="radio"]');
+    const checks = drawer.locator('input[type="checkbox"]');
+    const chips = drawer.locator('[class*="chip" i]:visible, [class*="suggestion" i]:visible');
+    const labelsOf = async (inputs: Locator) => {
+      const out: { text: string; el: Locator }[] = [];
+      for (let i = 0; i < (await inputs.count()); i++) {
+        const el = inputs.nth(i);
+        const id = await el.getAttribute("id");
+        const lab = id ? drawer.locator(`label[for="${id}"]`) : el.locator("xpath=ancestor::label[1]");
+        const text = ((await lab.first().innerText().catch(() => "")) || (await el.getAttribute("value")) || "").trim();
+        if (text) out.push({ text, el: (await lab.count()) ? lab.first() : el });
+      }
+      return out;
+    };
+    let choices = await labelsOf(radios);
+    let kind = "radio";
+    if (!choices.length) { choices = await labelsOf(checks); kind = "checkbox"; }
+    if (!choices.length) {
+      for (let i = 0; i < (await chips.count()); i++) {
+        const t = ((await chips.nth(i).innerText().catch(() => "")) || "").trim();
+        if (t && t.length < 80) choices.push({ text: t, el: chips.nth(i) });
+      }
+      kind = "radio";
+    }
+    const input = drawer.locator('[contenteditable="true"]:visible, textarea:visible, input[type="text"]:visible, input:not([type]):visible').first();
+    const hasInput = await input.isVisible().catch(() => false);
+    if (!choices.length && !hasInput) { await pause(600, 900); if (q > 3) return []; continue; }
+
+    const options = choices.map((c) => c.text);
+    const r = await resolveAnswer({ question, fieldType: choices.length ? kind : "text", options, job: jobInfo });
+    if (r.answer == null) return [{ question, fieldType: choices.length ? kind : "text", options }];
+    answers.push({ question, answer: r.answer, source: r.source });
+
+    const before = await botCount(drawer);
+    if (choices.length) {
+      const pick = matchOption(r.answer, options) ?? r.answer;
+      const hit = choices.find((c) => c.text === pick) ?? choices.find((c) => c.text.toLowerCase().includes(String(pick).toLowerCase()));
+      if (!hit) return [{ question, fieldType: kind, options }];
+      await hit.el.click().catch(() => {});
+    } else {
+      await input.click().catch(() => {});
+      await input.pressSequentially(r.answer, { delay: typingDelay() });
+    }
+    await pause(400, 700);
+    const save = drawer.locator('[class*="sendMsg" i]:visible, [class*="send-msg" i]:visible').or(drawer.getByRole("button", { name: /^(save|send|submit|next|done)$/i })).first();
+    if (await save.isVisible().catch(() => false)) await safeClick(save);
+    else if (hasInput && !choices.length) await page.keyboard.press("Enter").catch(() => {});
+    // Wait for the next question or the confirmation.
+    for (let i = 0; i < 12; i++) {
+      await pause(400, 600);
+      if ((await isApplied(page)) || (await botCount(drawer).catch(() => 0)) > before || !(await drawer.isVisible().catch(() => false))) break;
+    }
+  }
+  return [];
+}
+
+export async function applyNaukri(page: Page, job: NJob): Promise<ApplyResult> {
+  const answers: ApplyResult["answers"] = [];
+  const j = await readNaukriJob(page, job.url);
+  if (j.gone) return { status: "skipped", reason: "Job no longer available", answers };
+  if (j.applied) return { status: "skipped", reason: "Already applied", answers };
+
+  const apply = page.locator("#apply-button:visible").or(page.getByRole("button", { name: /^apply$/i })).first();
+  if (!(await apply.isVisible({ timeout: 5000 }).catch(() => false)))
+    return { status: "skipped", reason: j.external ? "Applies on company site" : "No Apply button", answers };
+
+  const popup = page.context().waitForEvent("page", { timeout: 4000 }).catch(() => null);
+  await safeClick(apply);
+  await pause(1500, 2500);
+  const tab = await popup;
+  if (tab && !/naukri\.com/.test(tab.url())) {
+    await tab.close().catch(() => {});
+    return { status: "skipped", reason: "Applies on company site", answers };
+  }
+  if (await naukriLoginNeeded(page)) {
+    await raiseNaukriLogin(page);
+    return { status: "failed", reason: "Naukri login needed", answers };
+  }
+  if (await page.getByText(LIMIT).first().isVisible().catch(() => false))
+    return { status: "limit_reached", reason: "Naukri's daily apply limit reached", answers };
+
+  const row = get<{ location: string | null; description: string | null }>("SELECT location, description FROM jobs WHERE id = ?", job.id);
+  const jobInfo = { title: job.title, company: job.company, location: row?.location ?? "", description: row?.description ?? "" };
+
+  // Questions: Naukri's chat drawer, or (some employers) a normal form in a pop-up.
+  for (let step = 0; step < 4 && !(await isApplied(page)); step++) {
+    let unknowns: Unknown[] = [];
+    if (await chatDrawer(page).isVisible().catch(() => false)) {
+      unknowns = await answerChat(page, job, jobInfo, answers);
+    } else {
+      const form = page.locator('[role="dialog"]:visible, [aria-modal="true"]:visible, [class*="modal" i]:visible')
+        .filter({ has: page.locator("input:visible, textarea:visible, select:visible") }).last();
+      if (!(await form.isVisible().catch(() => false))) { await pause(700, 1000); continue; }
+      await fillStep(page, form, job, answers, unknowns);
+      if (!unknowns.length) {
+        const btn = form.getByRole("button", { name: /^(submit|apply|save|continue|next|done)$/i }).last();
+        if (await btn.isVisible().catch(() => false)) { await safeClick(btn); await pause(1200, 2000); }
+      }
+    }
+    if (unknowns.length) {
+      const shot = await screenshot(page, `naukri-q-${job.id}`);
+      for (const u of unknowns)
+        run("INSERT INTO action_items(job_id, kind, question, field_type, options_json, screenshot) VALUES(?, 'question', ?, ?, ?, ?)",
+          job.id, u.question, u.fieldType, JSON.stringify(u.options), shot);
+      await page.keyboard.press("Escape").catch(() => {});
+      return { status: "action_needed", reason: `${unknowns.length} question(s) need your answer`, answers, screenshot: shot };
+    }
+  }
+
+  let done = false;
+  for (let i = 0; i < 12 && !done; i++) {
+    done = await isApplied(page);
+    if (!done) await pause(400, 600);
+  }
+  if (!done && (await page.getByText(LIMIT).first().isVisible().catch(() => false)))
+    return { status: "limit_reached", reason: "Naukri's daily apply limit reached", answers };
+  const shot = await screenshot(page, `${done ? "naukri-applied" : "naukri-unsure"}-${job.id}`);
+  if (!done) logEvent(`Naukri: no confirmation after Apply; saved page copy ${await saveHtml(page, `naukri-unsure-${job.id}`)}`, job.id, "warn");
+  return done
+    ? { status: "applied", answers, screenshot: shot }
+    : { status: "failed", reason: "Clicked Apply but no confirmation seen", answers, screenshot: shot };
+}

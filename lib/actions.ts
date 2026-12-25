@@ -114,11 +114,11 @@ export async function updateSettings(form: FormData) {
     .filter((p) => p[0])
     .map(([keywords, location = "", remote = ""]) => ({ keywords, location, remoteOnly: /^(remote|yes|true)$/i.test(remote) }));
   const split = {} as Record<Platform, number>;
-  for (const p of ["linkedin", "indeed", "hirist", "wellfound", "shine"] as Platform[]) split[p] = Math.max(0, num(form, `target_${p}`));
+  for (const p of ["linkedin", "indeed", "hirist", "wellfound", "shine", "naukri"] as Platform[]) split[p] = Math.max(0, num(form, `target_${p}`));
   const cur = getSettings();
   saveSettings({
     siteTargets: split,
-    enabledPlatforms: (["linkedin", "wellfound", "hirist", "shine"] as const).filter((p) => form.get(`on_${p}`) === "on"),
+    enabledPlatforms: (["linkedin", "wellfound", "hirist", "shine", "naukri"] as const).filter((p) => form.get(`on_${p}`) === "on"),
     minScore: num(form, "minScore", cur.minScore),
     earlyApply: { enabled: form.get("earlyEnabled") === "on", maxPostedHours: num(form, "maxPostedHours", 72), maxApplicants: num(form, "maxApplicants", 100) },
     easyApplyOnly: form.get("easyApplyOnly") === "on",
@@ -131,6 +131,10 @@ export async function updateSettings(form: FormData) {
     entryLevelOnly: form.get("entryLevelOnly") === "on",
     maxYearsRequired: Math.max(0, num(form, "maxYearsRequired", 3)),
     fastMode: form.get("fastMode") === "on",
+    naukri: {
+      experience: Math.max(0, num(form, "nkExp", cur.naukri?.experience ?? 2)),
+      keywords: list(form, "nkKeywords").length ? list(form, "nkKeywords") : (cur.naukri?.keywords ?? []),
+    },
     shine: {
       fexp: Math.max(0, num(form, "shFexp", cur.shine?.fexp ?? 2)),
       keywords: list(form, "shKeywords").length ? list(form, "shKeywords") : (cur.shine?.keywords ?? []),

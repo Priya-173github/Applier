@@ -1,6 +1,6 @@
 import { kvGet, kvSet } from "./db";
 
-export type Platform = "linkedin" | "indeed" | "hirist" | "wellfound" | "shine";
+export type Platform = "linkedin" | "indeed" | "hirist" | "wellfound" | "shine" | "naukri";
 
 export interface Search {
   keywords: string;
@@ -41,6 +41,8 @@ export interface Settings {
   hirist: { minExp: number; maxExp: number; pages: string[] };
   /** Shine: its experience filter value (fexp) and the searches to run. */
   shine: { fexp: number; keywords: string[] };
+  /** Naukri: its experience filter (`experience=N` = jobs that accept N years) and the searches to run. */
+  naukri: { experience: number; keywords: string[] };
   /** Cap every pause at 1 s and type near-instantly. Faster, but LinkedIn is more likely to flag it. */
   fastMode: boolean;
   delaySeconds: { min: number; max: number };
@@ -52,9 +54,13 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   paused: true,
   dailyTarget: 30,
-  siteTargets: { linkedin: 10, indeed: 0, hirist: 10, wellfound: 10, shine: 10 },
-  platformSplit: { linkedin: 100, indeed: 0, hirist: 0, wellfound: 0, shine: 0 },
-  enabledPlatforms: ["linkedin", "wellfound", "hirist", "shine"],
+  siteTargets: { linkedin: 10, indeed: 0, hirist: 10, wellfound: 10, shine: 10, naukri: 10 },
+  platformSplit: { linkedin: 100, indeed: 0, hirist: 0, wellfound: 0, shine: 0, naukri: 0 },
+  enabledPlatforms: ["linkedin", "wellfound", "hirist", "shine", "naukri"],
+  naukri: {
+    experience: 2,
+    keywords: ["Flutter Developer", "React Native Developer", "Mobile App Developer", "Android Developer", "Full Stack Developer", "Python Developer", "FastAPI Developer", "Backend Developer", "Node JS Developer", "Software Engineer"],
+  },
   shine: {
     fexp: 2,
     keywords: ["Flutter Developer", "React Native Developer", "Mobile App Developer", "Android Developer", "Full Stack Developer", "Python Developer", "FastAPI Developer", "Backend Developer", "Node JS Developer", "Software Engineer"],
@@ -130,7 +136,7 @@ export const getSettings = (): Settings => {
   const s: Settings = { ...DEFAULT_SETTINGS, ...saved };
   // Older settings stored a % split; the numbers typed there were meant as jobs per site.
   if (!saved.siteTargets && saved.platformSplit) s.siteTargets = { ...DEFAULT_SETTINGS.siteTargets, ...saved.platformSplit };
-  const on = s.enabledPlatforms ?? ["linkedin", "wellfound", "hirist", "shine"];
+  const on = s.enabledPlatforms ?? ["linkedin", "wellfound", "hirist", "shine", "naukri"];
   s.dailyTarget = on.reduce((n, p) => n + (s.siteTargets[p] ?? 0), 0);
   return s;
 };
