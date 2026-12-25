@@ -153,6 +153,21 @@ export async function resolveAnswer(opts: {
     if (ans) return { answer: ans, source: "profile" };
   }
 
+  // 0d. "How many years of experience do you have in <skill>?" -> 1.6 for any skill listed in your
+  //     profile (you said: 1.6 in all skills). Skills not listed are left to the model / to you.
+  const skillYears = question.match(/years?\b.{0,40}?experience.{0,20}?\b(?:in|with|on|using|of|working with)\s+(.+?)\s*(?:\?|\*|$)/i)
+    ?? question.match(/experience\s+(?:in|with|on)\s+(.+?)\s*\(?\s*(?:in )?years?\)?\s*[?*]?$/i);
+  if (skillYears && !/total|overall/i.test(question)) {
+    const norm = (x: string) => x.toLowerCase().replace(/\(.*?\)/g, "").replace(/[^a-z0-9+#]/g, "");
+    const want = norm(skillYears[1]);
+    const listed = [...profile.facts.matchAll(/^\s*-\s*([^:\n]+):/gm)].map((m) => norm(m[1])).filter((k) => k.length >= 2);
+    const known = want.length >= 2 && listed.some((k) => k === want || (k.length >= 4 && want.length >= 4 && (k.includes(want) || want.includes(k))));
+    if (known) {
+      const ans = options.length ? matchOption("1.6", options) : "1.6";
+      if (ans) return { answer: ans, source: "profile" };
+    }
+  }
+
   // 0b. "Preferred location for work?" - the city the job is in (from the posting).
   if (PREFERRED_LOCATION.test(question) && !/current(ly)?|presently|reside|live/i.test(question)) {
     const city = jobCity(opts.job);
