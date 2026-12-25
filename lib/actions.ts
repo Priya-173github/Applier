@@ -173,8 +173,13 @@ export async function updateProfile(form: FormData) {
   const file = form.get("resume");
   let note = "";
   if (file instanceof File && file.size > 0) {
+    // Keep your file's own name: it's what recruiters see when the agent uploads it.
     const ext = path.extname(file.name).toLowerCase() || ".pdf";
-    const dest = path.join(DATA_DIR, `resume${ext}`);
+    const base = path.basename(file.name, path.extname(file.name)).replace(/[^\w .-]+/g, "_").trim() || "resume";
+    const dir = path.join(DATA_DIR, "resume");
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    const dest = path.join(dir, `${base}${ext}`);
     fs.writeFileSync(dest, Buffer.from(await file.arrayBuffer()));
     p.resumePath = dest;
     if (!String(p.resumeText) && ext === ".pdf") {
