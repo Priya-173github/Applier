@@ -126,6 +126,12 @@ export async function resolveAnswer(opts: {
     if (yes) return { answer: yes, source: "profile" };
   }
 
+  // 0c. Commuting / travelling to the job's location: always Yes (any wording).
+  if (/commut|travel(ling)? to (the |this |our )?(office|job|work|location)|(reach|get to) (the |our )?(office|work location)/i.test(question)) {
+    const ans = options.length ? matchOption("Yes", options) : "Yes";
+    if (ans) return { answer: ans, source: "profile" };
+  }
+
   // 0b. "Preferred location for work?" - the city the job is in (from the posting).
   if (PREFERRED_LOCATION.test(question) && !/current(ly)?|presently|reside|live/i.test(question)) {
     const city = jobCity(opts.job);
