@@ -64,7 +64,8 @@ export default function ActionsNeeded() {
                 <input name="answer" required type={item.field_type === "number" ? "number" : "text"} placeholder={options.length ? options.join(" / ") : "Your answer"} />
               )}
               {item.kind === "question" && <div className="actions"><button><Icon name="send" size={14} /> Save answer</button>
-                <button className="secondary" formAction={skipAction} formNoValidate name="skipJob" value="1">Skip {jobs.length > 1 ? "these jobs" : "this job"}</button></div>}
+                <input type="hidden" name="skipJob" value="1" />
+                <button className="secondary" formAction={skipAction} formNoValidate>Skip {jobs.length > 1 ? "these jobs" : "this job"}</button></div>}
             </form>
             {item.kind !== "question" && <form action={skipAction} className="actions">
               <input type="hidden" name="id" value={item.id} />
