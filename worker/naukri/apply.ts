@@ -1,5 +1,7 @@
 import type { Locator, Page } from "playwright";
+import fs from "node:fs";
 import { get, logEvent, run } from "../../lib/db";
+import { getProfile } from "../../lib/config";
 import { resolveAnswer, matchOption } from "../../lib/answers";
 import { pause, safeClick, saveHtml, screenshot, typingDelay } from "../browser";
 import { fillStep, type ApplyResult, type Unknown } from "../linkedin/easyApply";
@@ -21,11 +23,25 @@ function chatDrawer(page: Page): Locator {
   return page.locator('[class*="chatbot_Drawer" i]:visible, [class*="chatbot_drawer" i]:visible, [class*="chatbot-container" i]:visible').last();
 }
 
-/** The latest question in the chat drawer. */
+/** Short acknowledgements the bot sends between questions; never a question. */
+const FILLER = /^(got it|great|thanks?( you)?|thank you[^?]*|ok(ay)?|noted|perfect|awesome|hi\b[^?]*|hello\b[^?]*|kindly answer[^?]*)[.!]*$/i;
+
+/** The latest real question in the chat drawer (skips "Got it!" and the like). */
 async function lastBotMessage(drawer: Locator): Promise<string> {
   const msgs = drawer.locator('[class*="botMsg" i], [class*="bot-msg" i], [class*="botItem" i]');
-  const n = await msgs.count();
-  return n ? ((await msgs.nth(n - 1).innerText().catch(() => "")) || "").trim() : "";
+  const texts = (await msgs.allInnerTexts().catch(() => [] as string[])).map((t) => t.replace(/\s+/g, " ").trim()).filter(Boolean);
+  for (let i = texts.length - 1; i >= 0; i--) if (!FILLER.test(texts[i])) return texts[i];
+  return "";
+}
+
+/** Upload your resume to any file field in the drawer / pop-up. Returns true when one was there. */
+async function uploadResume(scope: Locator): Promise<boolean> {
+  const file = scope.locator('input[type="file"]');
+  if (!(await file.count())) return false;
+  const p = getProfile().resumePath;
+  if (!p || !fs.existsSync(p)) return false;
+  await file.first().setInputFiles(p).catch(() => {});
+  return true;
 }
 
 async function botCount(drawer: Locator): Promise<number> {
@@ -37,11 +53,31 @@ async function botCount(drawer: Locator): Promise<number> {
  */
 async function answerChat(page: Page, job: NJob, jobInfo: { title: string; company: string; location?: string; description?: string },
   answers: ApplyResult["answers"]): Promise<Unknown[]> {
+  let previous = "";
   for (let q = 0; q < 20; q++) {
     const drawer = chatDrawer(page);
     if (!(await drawer.isVisible().catch(() => false)) || (await isApplied(page))) return [];
-    const question = (await lastBotMessage(drawer)).replace(/\s+/g, " ");
-    if (!question) { await pause(600, 900); continue; }
+    // Wait for a NEW question: right after an answer the old one is still the last message for a moment.
+    let question = "";
+    for (let w = 0; w < 20; w++) {
+      question = await lastBotMessage(drawer);
+      if (question && question !== previous) break;
+      if (await isApplied(page) || !(await drawer.isVisible().catch(() => false))) return [];
+      await pause(400, 600);
+    }
+    if (!question || question === previous) return []; // nothing new to answer
+    previous = question;
+
+    // Resume request: upload your resume file and send it.
+    if (/\b(resume|cv)\b/i.test(question) && (await uploadResume(drawer))) {
+      answers.push({ question, answer: "(uploaded your resume)", source: "profile" });
+      logEvent(`Naukri: uploaded resume for "${question.slice(0, 80)}"`, job.id);
+      await pause(1500, 2500);
+      const send = drawer.locator('[class*="sendMsg" i]:visible, [class*="send-msg" i]:visible').or(drawer.getByRole("button", { name: /^(save|send|submit|upload|next|done)$/i })).first();
+      if (await send.isVisible().catch(() => false)) await safeClick(send);
+      await pause(1200, 2000);
+      continue;
+    }
 
     // Choices: radio buttons / checkboxes (with labels) or clickable chips.
     const radios = drawer.locator('input[type="radio"]');
@@ -137,6 +173,7 @@ export async function applyNaukri(page: Page, job: NJob): Promise<ApplyResult> {
       const form = page.locator('[role="dialog"]:visible, [aria-modal="true"]:visible, [class*="modal" i]:visible')
         .filter({ has: page.locator("input:visible, textarea:visible, select:visible") }).last();
       if (!(await form.isVisible().catch(() => false))) { await pause(700, 1000); continue; }
+      if (await uploadResume(form)) answers.push({ question: "Resume", answer: "(uploaded your resume)", source: "profile" });
       await fillStep(page, form, job, answers, unknowns);
       if (!unknowns.length) {
         const btn = form.getByRole("button", { name: /^(submit|apply|save|continue|next|done)$/i }).last();
@@ -145,6 +182,7 @@ export async function applyNaukri(page: Page, job: NJob): Promise<ApplyResult> {
     }
     if (unknowns.length) {
       const shot = await screenshot(page, `naukri-q-${job.id}`);
+      await saveHtml(page, `naukri-q-${job.id}`).catch(() => "");
       for (const u of unknowns)
         run("INSERT INTO action_items(job_id, kind, question, field_type, options_json, screenshot) VALUES(?, 'question', ?, ?, ?, ?)",
           job.id, u.question, u.fieldType, JSON.stringify(u.options), shot);
