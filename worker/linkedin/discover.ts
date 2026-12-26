@@ -21,7 +21,7 @@ function searchSource(s: Search, settings: Settings): Source {
       const u = new URL("https://www.linkedin.com/jobs/search/");
       u.searchParams.set("keywords", text);
       if (s.location) u.searchParams.set("location", s.location);
-      if (settings.easyApplyOnly) u.searchParams.set("f_AL", "true");
+      if (settings.easyApplyOnly && !settings.externalApply) u.searchParams.set("f_AL", "true");
       if (settings.entryLevelOnly) u.searchParams.set("f_E", "2,3"); // Entry level, Associate
       const hours = settings.earlyApply.enabled ? settings.earlyApply.maxPostedHours : 24 * 14;
       u.searchParams.set("f_TPR", `r${Math.round(hours * 3600)}`);
@@ -281,7 +281,7 @@ export async function discoverLinkedIn(page: Page, settings: Settings, want: num
           let reason: string | null = null;
           const top = isTopCompany(j.company, settings);
           if (j.alreadyApplied) [status, reason] = ["skipped", "Already applied"];
-          else if (settings.easyApplyOnly && !j.easy && !top) [status, reason] = ["skipped", "Not Easy Apply"];
+          else if (settings.easyApplyOnly && !j.easy && !top && !(settings.externalApply && j.external)) [status, reason] = ["skipped", "Not Easy Apply"];
           else if (excludedCompanies.some((c) => j.company.toLowerCase().includes(c))) [status, reason] = ["skipped", "Excluded company"];
           else if (excludedWords.some((w) => wordMatch(j.title, w)))
             [status, reason] = ["skipped", `Excluded title keyword (${excludedWords.find((w) => wordMatch(j.title, w))})`];

@@ -1,0 +1,309 @@
+/**
+ * Applying on a company's own website (LinkedIn jobs whose Apply button opens the company site).
+ * Flow: LinkedIn job -> Apply (new tab) -> company job page -> "Apply for this position" / "Apply" ->
+ * fill the form from your profile, resume and Answer bank -> submit -> look for a thank-you message.
+ * Sites that need an account, a captcha or that we can't fill go to Action needed with the link.
+ */
+import fs from "node:fs";
+import type { Locator, Page } from "playwright";
+import { get, logEvent, run } from "../../lib/db";
+import { getProfile } from "../../lib/config";
+import { matchOption, resolveAnswer } from "../../lib/answers";
+import { pause, safeClick, saveHtml, screenshot } from "../browser";
+import type { ApplyResult, Unknown } from "../linkedin/easyApply";
+
+type XJob = { id: number; external_id: string; url: string; title: string; company: string };
+
+/** Sites that always need an account (or are multi-page portals we can't do yet). */
+const ACCOUNT_SITES = /myworkdayjobs|workday\.com|taleo\.net|successfactors|icims\.com|brassring|oraclecloud\.com|jobvite\.com\/.*\/login|phenompeople|avature/i;
+const APPLY_BTN = /^(apply( now)?|apply for this (position|job|role|opening)|apply to this job|start (your )?application|apply online|i'?m interested|submit (your )?application)$/i;
+const SUBMIT_BTN = /^(submit( (your )?application)?|apply( now)?|apply for this (position|job|role)|send( application)?|finish|complete( application)?)$/i;
+const NEXT_BTN = /^(next|continue|save (and|&) continue|proceed)$/i;
+const SENT = /thank(s| you)( so much)? for (applying|your (application|interest))|application (has been |was )?(received|submitted|sent|successful)|successfully (applied|submitted)|we('ve| have) received your application|your application is (in|complete)/i;
+const ACCOUNT_TEXT = /sign in to apply|log ?in to apply|create (an |your )?account to (apply|continue)|register to apply/i;
+
+/** Hand the job to you: Action needed item with the company link. */
+function manual(job: XJob, url: string, why: string): ApplyResult {
+  run("INSERT INTO action_items(job_id, kind, question) VALUES(?, 'manual', ?)", job.id,
+    `Apply on ${job.company}'s site yourself (${why}). Open the job: ${url}`);
+  logEvent(`Company site for ${job.title} @ ${job.company}: ${why}; added to Action needed`, job.id, "warn");
+  return { status: "action_needed", reason: `Apply on the company site yourself (${why})`, answers: [] };
+}
+
+/** Question text for any form field, however the site labels it. */
+async function fieldInfo(el: Locator): Promise<{ label: string; required: boolean }> {
+  return el.evaluate((node) => {
+    const e = node as HTMLInputElement;
+    const txt = (n: Element | null | undefined) => ((n as HTMLElement | null)?.innerText ?? "").replace(/\s+/g, " ").trim();
+    const fieldsIn = (n: Element) => n.querySelectorAll("input:not([type=hidden]), select, textarea").length;
+    let label = "";
+    if (e.id) label = txt(document.querySelector(`label[for="${CSS.escape(e.id)}"]`));
+    if (!label && e.getAttribute("aria-labelledby"))
+      label = e.getAttribute("aria-labelledby")!.split(" ").map((id) => txt(document.getElementById(id))).join(" ");
+    if (!label) label = e.getAttribute("aria-label") ?? "";
+    if (!label && e.closest("label")) label = txt(e.closest("label"));
+    if (!label) {
+      // The nearest wrapper holding only this field and a label/legend/heading.
+      for (let a = e.parentElement, i = 0; a && i < 7 && !label; a = a.parentElement, i++) {
+        if (fieldsIn(a) > 1 && !(e.type === "radio" || e.type === "checkbox")) break;
+        const l = a.querySelector("label, legend, [class*='label' i], h3, h4");
+        if (l && !l.contains(e)) label = txt(l);
+      }
+    }
+    if (!label) label = (e.getAttribute("placeholder") ?? "").replace(/^(enter|select|type|search)\s+/i, "");
+    if (!label && e.name) label = e.name.replace(/.*[.[]/, "").replace(/[_\]]+/g, " ");
+    let required = e.required || e.getAttribute("aria-required") === "true" || /\*/.test(label);
+    for (let a = e.parentElement, i = 0; a && i < 5 && !required; a = a.parentElement, i++)
+      if (fieldsIn(a) <= 1 && a.querySelector("[class*='required' i]")) required = true;
+    return { label: label.replace(/\*/g, "").replace(/\s+/g, " ").trim().slice(0, 300), required };
+  });
+}
+
+async function isFilled(el: Locator) {
+  return ((await el.inputValue().catch(() => "x")) || "").trim().length > 0;
+}
+
+export async function fillForm(page: Page, job: XJob, jobInfo: { title: string; company: string; location?: string; description?: string },
+  answers: ApplyResult["answers"], unknowns: Unknown[]) {
+  const profile = getProfile();
+  const ask = async (question: string, fieldType: string, options: string[], required: boolean, name = "") => {
+    if (!question) return null;
+    // Optional extras (education / work-history blocks, dates, summaries) are left empty rather than guessed:
+    // your resume is attached and covers them.
+    if (!required && (/education|experience|employment|work_?history/i.test(name) || /^(start|end|from|to)( date)?$|summary|description|industry|discipline/i.test(question))) return null;
+    const r = await resolveAnswer({ question, fieldType, options, job: jobInfo });
+    if (!required && r.source === "inferred") return null; // optional + only a guess: leave it
+    if (r.answer == null) {
+      if (required) unknowns.push({ question, fieldType, options });
+      return null;
+    }
+    answers.push({ question, answer: r.answer, source: r.source });
+    return r.answer;
+  };
+
+  // 1. Resume (file fields, often hidden behind "Drag and drop / Upload"). Skip cover letters and "autofill".
+  const files = page.locator('input[type="file"]');
+  for (let i = 0; i < (await files.count()); i++) {
+    const f = files.nth(i);
+    const ctx = await f.evaluate((n) => {
+      let a: Element | null = n;
+      for (let k = 0; k < 5 && a?.parentElement && a.parentElement.querySelectorAll('input[type="file"]').length === 1; k++) a = a.parentElement;
+      return ((a as HTMLElement | null)?.innerText ?? "").slice(0, 300);
+    }).catch(() => "");
+    if (/cover|autofill|auto-fill|parse|photo|picture|transcript/i.test(ctx)) continue;
+    if (!/resume|cv|curriculum/i.test(ctx) && (await files.count()) > 1) continue;
+    if (profile.resumePath && fs.existsSync(profile.resumePath)) {
+      await f.setInputFiles(profile.resumePath).catch(() => {});
+      answers.push({ question: "Resume", answer: profile.resumePath.split("/").pop()!, source: "profile" });
+      await pause(1500, 2500);
+    }
+  }
+
+  // 2. Text fields.
+  const inputs = page.locator(
+    'input[type="text"]:visible, input[type="email"]:visible, input[type="tel"]:visible, input[type="url"]:visible, input[type="number"]:visible, input:not([type]):visible, textarea:visible',
+  );
+  for (let i = 0; i < (await inputs.count()); i++) {
+    const el = inputs.nth(i);
+    if (await isFilled(el)) continue;
+    if ((await el.getAttribute("role")) === "combobox" || (await el.getAttribute("aria-readonly")) === "true" || (await el.getAttribute("readonly")) != null) continue;
+    if (/recaptcha|captcha/i.test((await el.getAttribute("name")) ?? "")) continue;
+    const { label, required } = await fieldInfo(el);
+    const type = (await el.evaluate((n) => n.tagName)) === "TEXTAREA" ? "textarea" : ((await el.getAttribute("type")) ?? "text");
+    let value = await ask(label, type, [], required, (await el.getAttribute("name")) ?? (await el.getAttribute("id")) ?? "");
+    if (value == null) continue;
+    if (type === "tel") value = value.replace(/^\+?91[\s-]*/, "").replace(/\s+/g, ""); // the country code is a separate picker
+    await el.click({ timeout: 3000 }).catch(() => {});
+    await el.fill(value).catch(() => {});
+    // Typeahead fields (city, college...): pick the suggestion that matches what was typed.
+    const opt = page.locator('[role="option"]:visible').filter({ hasText: new RegExp(value.slice(0, 20).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") }).first();
+    if (await opt.isVisible({ timeout: 1200 }).catch(() => false)) await opt.click().catch(() => {});
+    else await page.keyboard.press("Tab").catch(() => {});
+    await pause(200, 400);
+  }
+
+  // 3. Native dropdowns.
+  const selects = page.locator("select:visible");
+  for (let i = 0; i < (await selects.count()); i++) {
+    const el = selects.nth(i);
+    const opts = await el.locator("option").evaluateAll((os) => os.map((o) => ({ text: (o as HTMLOptionElement).text.trim(), value: (o as HTMLOptionElement).value, selected: (o as HTMLOptionElement).selected })));
+    const placeholder = (t: string) => /^(select|choose|please select|--|none)\b/i.test(t) || !t;
+    const cur = opts.find((o) => o.selected);
+    if (cur && cur.value && !placeholder(cur.text)) continue;
+    const { label, required } = await fieldInfo(el);
+    const real = opts.filter((o) => o.value && !placeholder(o.text)).map((o) => o.text);
+    const value = await ask(label, "select", real, required);
+    if (value != null) await el.selectOption({ label: matchOption(value, real) ?? value }).catch(() => {});
+  }
+
+  // 4. Custom dropdowns (react-select and the like): open, read the options, pick one.
+  const combos = page.locator('[role="combobox"]:visible');
+  for (let i = 0; i < (await combos.count()); i++) {
+    const el = combos.nth(i);
+    if ((await el.evaluate((n) => n.tagName)) === "SELECT") continue;
+    const hasValue = await el.evaluate((n) => {
+      let a: Element | null = n;
+      for (let k = 0; k < 4 && a; k++, a = a.parentElement)
+        if (a.querySelector("[class*='singleValue' i], [class*='single-value' i], [class*='multiValue' i]")) return true;
+      return false;
+    });
+    const editable = (await el.getAttribute("aria-readonly")) !== "true" && (await el.evaluate((n) => n.tagName)) === "INPUT";
+    if (hasValue || (editable && (await isFilled(el)))) continue;
+    const { label, required } = await fieldInfo(el);
+    // react-select's own input is ~0px wide: open the visible box around it (or use the keyboard).
+    const control = el.locator('xpath=ancestor::*[contains(@class,"control") or contains(@class,"Control")][1]');
+    if (await control.isVisible().catch(() => false)) await control.click({ timeout: 3000 }).catch(() => {});
+    else await el.click({ timeout: 3000 }).catch(async () => { await el.focus().catch(() => {}); await page.keyboard.press("ArrowDown").catch(() => {}); });
+    await pause(500, 800);
+    const optLoc = page.locator('[role="option"]:visible, [class*="__option" i]:visible, [class*="-option" i]:visible');
+    const options = (await optLoc.allInnerTexts().catch(() => [] as string[])).map((t) => t.trim()).filter((t) => t && t.length < 120).slice(0, 80);
+    if (!options.length) { await page.keyboard.press("Escape").catch(() => {}); continue; }
+    const value = await ask(label, "select", options, required);
+    const pick = value == null ? null : matchOption(value, options);
+    if (pick) await optLoc.filter({ hasText: pick }).first().click().catch(() => {});
+    else await page.keyboard.press("Escape").catch(() => {});
+    await pause(300, 500);
+  }
+
+  // 5. Radio groups (by name).
+  const radioNames = await page.locator('input[type="radio"]').evaluateAll((rs) => [...new Set(rs.map((r) => (r as HTMLInputElement).name).filter(Boolean))]);
+  for (const name of radioNames) {
+    const group = page.locator(`input[type="radio"][name="${name}"]`);
+    if (await group.evaluateAll((rs) => rs.some((r) => (r as HTMLInputElement).checked))) continue;
+    const info = await group.first().evaluate((first, nm) => {
+      const all = [...document.querySelectorAll(`input[type="radio"][name="${CSS.escape(nm)}"]`)];
+      let box: Element | null = first.parentElement;
+      while (box && !all.every((r) => box!.contains(r))) box = box.parentElement;
+      const optLabel = (r: Element) => {
+        const id = r.getAttribute("id");
+        return (((id && document.querySelector(`label[for="${CSS.escape(id)}"]`)) || r.closest("label") || r.parentElement) as HTMLElement | null)?.innerText.trim() ?? "";
+      };
+      const options = all.map(optLabel);
+      let q = "";
+      for (let a: Element | null = box, k = 0; a && k < 4 && !q; a = a.parentElement, k++) {
+        const l = a.querySelector("legend, [class*='label' i], label:not(:has(input))");
+        if (l && !options.includes((l as HTMLElement).innerText.trim())) q = (l as HTMLElement).innerText.trim();
+      }
+      return { q: q.replace(/\*/g, "").trim(), options, required: /\*/.test(q) || all.some((r) => (r as HTMLInputElement).required) };
+    }, name);
+    const value = await ask(info.q, "radio", info.options, true);
+    const pick = value == null ? null : matchOption(value, info.options);
+    if (!pick) continue;
+    const idx = info.options.indexOf(pick);
+    await group.nth(idx).check({ force: true }).catch(() => {});
+  }
+
+  // 6. Checkboxes: consent ones are ticked; groups (multi-choice) are answered.
+  const boxes = page.locator('input[type="checkbox"]');
+  for (let i = 0; i < (await boxes.count()); i++) {
+    const box = boxes.nth(i);
+    if (await box.isChecked().catch(() => true)) continue;
+    const text = await box.evaluate((el) => {
+      const id = el.getAttribute("id");
+      const l = (id && document.querySelector(`label[for="${CSS.escape(id)}"]`)) || el.closest("label") || el.parentElement;
+      return ((l as HTMLElement | null)?.innerText ?? "").slice(0, 400);
+    }).catch(() => "");
+    if (/\b(i consent|i agree|agree to|consent to|acknowledge|privacy|terms|i declare|i confirm|accurate|true and correct)\b/i.test(text)
+      && !/marketing|newsletter|promotional|job alerts|sms updates/i.test(text)) {
+      await box.check({ force: true }).catch(() => {});
+      answers.push({ question: text.slice(0, 120), answer: "checked", source: "consent" });
+    }
+  }
+}
+
+/** The first visible button/link whose text matches. */
+async function button(page: Page, re: RegExp): Promise<Locator | null> {
+  const loc = page.getByRole("button", { name: re }).or(page.getByRole("link", { name: re })).or(page.locator('input[type="submit"]:visible').filter({ hasText: re }));
+  const n = await loc.count();
+  for (let i = n - 1; i >= 0; i--) if (await loc.nth(i).isVisible().catch(() => false)) return loc.nth(i);
+  const sub = page.locator('input[type="submit"]:visible, button[type="submit"]:visible').last();
+  return re === SUBMIT_BTN && (await sub.isVisible().catch(() => false)) ? sub : null;
+}
+
+const formFieldCount = (page: Page) =>
+  page.locator('input[type="email"]:visible, input[type="tel"]:visible, input[type="text"]:visible, textarea:visible, input[type="file"]').count();
+
+export async function applyExternal(page: Page, job: XJob): Promise<ApplyResult> {
+  const answers: ApplyResult["answers"] = [];
+  // 1. LinkedIn job page -> its Apply button (opens the company site, usually in a new tab).
+  await page.goto(job.url, { waitUntil: "domcontentloaded" });
+  await page.locator("h1").first().waitFor({ timeout: 15000 }).catch(() => {});
+  await pause(1500, 2500);
+  const liApply = page.locator("main").getByRole("button", { name: /^apply\b/i }).or(page.locator("main").getByRole("link", { name: /^apply\b/i }))
+    .filter({ hasNotText: /easy apply/i }).first();
+  if (!(await liApply.isVisible({ timeout: 5000 }).catch(() => false))) return { status: "skipped", reason: "No Apply button on LinkedIn", answers };
+  const popup = page.context().waitForEvent("page", { timeout: 15000 }).catch(() => null);
+  await safeClick(liApply);
+  await pause(1500, 2500);
+  // LinkedIn sometimes asks first ("Continue to apply" / share profile).
+  const cont = page.locator('[role="dialog"]:visible').getByRole("button", { name: /continue|apply/i }).first();
+  if (await cont.isVisible().catch(() => false)) await safeClick(cont);
+  const site = (await popup) ?? page;
+  await site.waitForLoadState("domcontentloaded").catch(() => {});
+  await pause(2500, 4000);
+  const siteUrl = site.url();
+  const close = async () => { if (site !== page) await site.close().catch(() => {}); };
+  if (/linkedin\.com/.test(siteUrl)) { await close(); return { status: "failed", reason: "LinkedIn's Apply didn't open the company site", answers }; }
+  if (ACCOUNT_SITES.test(siteUrl)) { await close(); return manual(job, siteUrl, "the site needs an account"); }
+
+  // 2. Company job page -> its own Apply button, until a form shows.
+  for (let hop = 0; hop < 3 && (await formFieldCount(site)) < 3; hop++) {
+    const b = await button(site, APPLY_BTN);
+    if (!b) break;
+    const tab = site.context().waitForEvent("page", { timeout: 3000 }).catch(() => null);
+    await safeClick(b);
+    await pause(2500, 3500);
+    const t = await tab;
+    if (t) { await close(); return manual(job, t.url(), "the form opens in yet another window"); }
+  }
+  if (await site.locator('input[type="password"]:visible').first().isVisible().catch(() => false)
+    || (await site.getByText(ACCOUNT_TEXT).first().isVisible().catch(() => false))) {
+    await close(); return manual(job, site.url(), "the site needs an account");
+  }
+  if ((await formFieldCount(site)) < 3) {
+    const html = await saveHtml(site, `ext-noform-${job.id}`);
+    await close(); return manual(job, site.url(), `couldn't find the application form (page copy ${html})`);
+  }
+
+  // 3. Fill (and go through Next pages if any), then submit.
+  const row = get<{ location: string | null; description: string | null }>("SELECT location, description FROM jobs WHERE id = ?", job.id);
+  const jobInfo = { title: job.title, company: job.company, location: row?.location ?? "", description: row?.description ?? "" };
+  for (let step = 0; step < 6; step++) {
+    const unknowns: Unknown[] = [];
+    await fillForm(site, job, jobInfo, answers, unknowns);
+    if (unknowns.length) {
+      const shot = await screenshot(site, `ext-q-${job.id}`);
+      for (const u of unknowns)
+        run("INSERT INTO action_items(job_id, kind, question, field_type, options_json, screenshot) VALUES(?, 'question', ?, ?, ?, ?)",
+          job.id, u.question, u.fieldType, JSON.stringify(u.options), shot);
+      await close();
+      return { status: "action_needed", reason: `${unknowns.length} question(s) need your answer`, answers, screenshot: shot };
+    }
+    const submit = await button(site, SUBMIT_BTN);
+    const next = submit ? null : await button(site, NEXT_BTN);
+    if (next) { await safeClick(next); await pause(2000, 3000); continue; }
+    if (!submit) break;
+    await safeClick(submit);
+    break;
+  }
+
+  // 4. Confirmation.
+  let done = false;
+  for (let i = 0; i < 20 && !done; i++) {
+    await pause(500, 700);
+    done = (await site.getByText(SENT).first().isVisible().catch(() => false)) || /thank|success|confirm|submitted|applied/i.test(new URL(site.url()).pathname);
+  }
+  const shot = await screenshot(site, `${done ? "ext-applied" : "ext-unsure"}-${job.id}`);
+  if (done) { await close(); return { status: "applied", answers, screenshot: shot }; }
+
+  const captcha = await site.locator('iframe[src*="recaptcha/api2/bframe"]:visible, iframe[src*="hcaptcha"]:visible').first().isVisible().catch(() => false);
+  const errors = (await site.locator('[aria-invalid="true"]:visible').count()) > 0
+    ? (await site.getByText(/required|invalid|please (enter|select|fill|upload)/i).allInnerTexts().catch(() => [] as string[])).filter((t) => t.length < 150).slice(0, 3)
+    : [];
+  const html = await saveHtml(site, `ext-unsure-${job.id}`);
+  logEvent(`Company site: no confirmation after submit for ${job.title} @ ${job.company}${errors.length ? ` (errors: ${errors.join("; ")})` : ""}; page copy ${html}`, job.id, "warn");
+  const url = site.url();
+  await close();
+  if (captcha) return manual(job, url, "the site asked for a captcha");
+  return { status: "failed", reason: errors.length ? `Company form error: ${errors[0]}` : "Submitted on the company site but no confirmation seen", answers, screenshot: shot };
+}

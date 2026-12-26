@@ -92,7 +92,8 @@ function fromProfileWork(n: string, p: Profile, has: (...w: string[]) => boolean
   const money = (v: string | number | null | undefined) => {
     if (v == null || v === "") return null;
     const x = Number(String(v).replace(/[^0-9.]/g, ""));
-    const full = /full amount|in inr|in rupees|\b\d{5,}\b|absolute/.test(n);
+    // Full rupees unless the question asks for lakhs / LPA (you asked for CTC as a plain number).
+    const full = !/\b(lpa|lakhs?|lacs?|in l)\b/.test(n);
     return Number.isFinite(x) && full && x > 0 && x < 1000 ? String(Math.round(x * 100000)) : String(v);
   };
   const salaryQ = /\b(ctc|salary|compensation|package|pay)\b/.test(n) && !/monthly|per month|in hand/.test(n);
