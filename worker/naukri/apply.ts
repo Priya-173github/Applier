@@ -140,9 +140,14 @@ async function answerChat(page: Page, job: NJob, jobInfo: { title: string; compa
     let kind = "radio";
     if (!choices.length) { choices = await labelsOf(checks); kind = "checkbox"; }
     if (!choices.length) {
+      // Only the innermost chips (their wrappers also have "chip" in the class), no duplicates,
+      // and never "Skip this question" / "I'll do it later": those aren't answers.
       for (let i = 0; i < (await chips.count()); i++) {
-        const t = ((await chips.nth(i).innerText().catch(() => "")) || "").trim();
-        if (t && t.length < 80) choices.push({ text: t, el: chips.nth(i) });
+        const c = chips.nth(i);
+        if (await c.evaluate((n) => !!n.querySelector('[class*="chip" i], [class*="suggestion" i]')).catch(() => true)) continue;
+        const t = ((await c.innerText().catch(() => "")) || "").trim();
+        if (!t || t.length >= 80 || /^(skip( this question)?|i'?ll do it later|later)$/i.test(t) || choices.some((x) => x.text === t)) continue;
+        choices.push({ text: t, el: c });
       }
       kind = "radio";
     }
