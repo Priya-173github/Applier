@@ -8,7 +8,22 @@ export const normalize = (q: string) =>
 const STOP = new Set(["the", "a", "an", "you", "your", "do", "have", "of", "in", "to", "is", "are", "what", "how", "many", "with", "for", "and", "or", "on", "this", "please"]);
 const tokens = (s: string) => new Set(normalize(s).split(" ").filter((w) => w && !STOP.has(w)));
 
+/** Word pairs that make two otherwise similar questions ask different things. */
+const OPPOSITES: [RegExp, RegExp][] = [
+  [/\bcurrent(ly)?\b|\bpresent\b/, /\bexpected\b|\bdesired\b|\bexpectation/],
+  [/\bcurrent\b/, /\bprevious\b|\blast\b/],
+  [/\bminimum\b/, /\bmaximum\b/],
+  [/\bmonthly\b|\bmonth\b/, /\byearly\b|\bannual\b|\bper annum\b/],
+  [/\bmonths?\b/, /\byears?\b/],
+  [/\bfirst name\b/, /\blast name\b/],
+];
+const opposed = (a: string, b: string) => {
+  const x = normalize(a), y = normalize(b);
+  return OPPOSITES.some(([p, q]) => (p.test(x) && q.test(y) && !q.test(x)) || (q.test(x) && p.test(y) && !p.test(x)));
+};
+
 function similarity(a: string, b: string) {
+  if (opposed(a, b)) return 0; // "Current salary" must never answer "Expected salary"
   const A = tokens(a), B = tokens(b);
   if (!A.size || !B.size) return 0;
   let inter = 0;
@@ -73,8 +88,19 @@ function fromProfile(q: string, p: Profile): string | null {
 /** Profile answers that are safe for longer questions (notice period, CTC, total experience). */
 function fromProfileWork(n: string, p: Profile, has: (...w: string[]) => boolean): string | null {
   if (has("notice period")) return p.noticePeriodDays == null ? null : String(p.noticePeriodDays);
-  if (has("current ctc") || has("current salary") || has("current annual")) return p.currentCtc || null;
-  if (has("expected ctc") || has("expected salary") || has("salary expectation")) return p.expectedCtc || null;
+  // CTC is kept in lakhs (10, 18); "in INR, as a full amount (e.g. 350000)" wants rupees.
+  const money = (v: string | number | null | undefined) => {
+    if (v == null || v === "") return null;
+    const x = Number(String(v).replace(/[^0-9.]/g, ""));
+    const full = /full amount|in inr|in rupees|\b\d{5,}\b|absolute/.test(n);
+    return Number.isFinite(x) && full && x > 0 && x < 1000 ? String(Math.round(x * 100000)) : String(v);
+  };
+  const salaryQ = /\b(ctc|salary|compensation|package|pay)\b/.test(n) && !/monthly|per month|in hand/.test(n);
+  if (salaryQ && /\b(current|present)\b/.test(n)) return money(p.currentCtc);
+  if (salaryQ && /\b(expected|desired|expectation)/.test(n)) return money(p.expectedCtc);
+  // "Total additional months of experience" (on top of whole years): 1.8 years -> 10 months.
+  if (/\bmonths?\b/.test(n) && has("experience") && p.totalExperienceYears)
+    return String(Math.round((p.totalExperienceYears - Math.floor(p.totalExperienceYears)) * 12));
   if ((has("total") && has("experience")) || n === "years of experience" || has("total years"))
     return p.totalExperienceYears ? String(Math.floor(p.totalExperienceYears)) : null; // forms usually want whole years
   return null;

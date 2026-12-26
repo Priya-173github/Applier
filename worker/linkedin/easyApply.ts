@@ -366,12 +366,24 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
       await pause(800, 1600);
       await safeClick(submit);
       await pause(2500, 4000);
-      const done = await sentShown(page, 8000);
+      let done = await sentShown(page, 8000);
+      // LinkedIn sometimes answers "We couldn't submit your application. Please try again.": try again (twice).
+      for (let retry = 0; retry < 2 && !done; retry++) {
+        const failedToast = await page.getByText(/couldn.t submit your application|something went wrong|please try again/i).first().isVisible().catch(() => false);
+        if (!failedToast || !(await submit.isVisible().catch(() => false))) break;
+        logEvent(`LinkedIn couldn't submit (its own error); trying again (${retry + 1}/2)`, job.id, "warn");
+        await page.getByRole("button", { name: /dismiss/i }).first().click({ timeout: 2000 }).catch(() => {});
+        await pause(4000, 7000);
+        await safeClick(submit);
+        await pause(2500, 4000);
+        done = await sentShown(page, 8000);
+      }
       const shot = await screenshot(page, `applied-${job.id}`);
+      const liError = !done && (await page.getByText(/couldn.t submit your application/i).first().isVisible().catch(() => false));
       await page.getByRole("button", { name: /dismiss|done/i }).first().click({ timeout: 3000 }).catch(() => {});
       return done
         ? { status: "applied", answers, screenshot: shot }
-        : { status: "failed", reason: "Submitted but no confirmation seen", answers, screenshot: shot };
+        : { status: "failed", reason: liError ? "LinkedIn couldn't submit the application (its own error, tried 3 times)" : "Submitted but no confirmation seen", answers, screenshot: shot };
     }
     if (await review.isVisible().catch(() => false)) await safeClick(review);
     else if (await next.isVisible().catch(() => false)) await safeClick(next);
