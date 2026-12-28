@@ -221,7 +221,7 @@ async function button(page: Page, re: RegExp): Promise<Locator | null> {
 }
 
 const formFieldCount = (page: Page) =>
-  page.locator('input[type="email"]:visible, input[type="tel"]:visible, input[type="text"]:visible, textarea:visible, input[type="file"]').count();
+  page.locator('input[type="email"]:visible, input[type="tel"]:visible, input[type="text"]:visible, input:not([type]):visible, textarea:visible, input[type="file"]').count();
 
 export async function applyExternal(page: Page, job: XJob): Promise<ApplyResult> {
   const answers: ApplyResult["answers"] = [];
@@ -232,6 +232,17 @@ export async function applyExternal(page: Page, job: XJob): Promise<ApplyResult>
   const liApply = page.locator("main").getByRole("button", { name: /^apply\b/i }).or(page.locator("main").getByRole("link", { name: /^apply\b/i }))
     .filter({ hasNotText: /easy apply/i }).first();
   if (!(await liApply.isVisible({ timeout: 5000 }).catch(() => false))) return { status: "skipped", reason: "No Apply button on LinkedIn", answers };
+  // Where LinkedIn's redirect links point: /redir/redirect?url=..., /safety/go?url=...
+  const outside = (u: string | null | undefined) => {
+    if (!u) return null;
+    try {
+      const x = new URL(u, "https://www.linkedin.com");
+      if (!/linkedin\.com$/.test(x.hostname)) return x.href;
+      const inner = x.searchParams.get("url") ?? x.searchParams.get("redirectUrl") ?? x.searchParams.get("dest");
+      return inner && /^https?:/.test(inner) && !/linkedin\.com/.test(new URL(inner).hostname) ? inner : null;
+    } catch { return null; }
+  };
+  const href = outside(await liApply.getAttribute("href").catch(() => null));
   const popup = page.context().waitForEvent("page", { timeout: 15000 }).catch(() => null);
   await safeClick(liApply);
   await pause(1500, 2500);
@@ -240,10 +251,25 @@ export async function applyExternal(page: Page, job: XJob): Promise<ApplyResult>
   if (await cont.isVisible().catch(() => false)) await safeClick(cont);
   const site = (await popup) ?? page;
   await site.waitForLoadState("domcontentloaded").catch(() => {});
+  // Still on LinkedIn ("You're leaving LinkedIn" page, or a slow redirect): click through, or follow the link ourselves.
+  for (let i = 0; i < 15 && /linkedin\.com/.test(new URL(site.url()).hostname); i++) {
+    const leave = site.getByRole("button", { name: /^(continue|follow link|leave linkedin|go to (site|link)|proceed)/i })
+      .or(site.getByRole("link", { name: /^(continue|follow link|leave linkedin|go to (site|link)|proceed)/i })).first();
+    if (await leave.isVisible().catch(() => false)) { await safeClick(leave); await pause(1500, 2500); continue; }
+    const target = outside(site.url()) ?? (i >= 4 ? href : null);
+    if (target) { await site.goto(target, { waitUntil: "domcontentloaded" }).catch(() => {}); break; }
+    await pause(900, 1100);
+  }
   await pause(2500, 4000);
   const siteUrl = site.url();
   const close = async () => { if (site !== page) await site.close().catch(() => {}); };
-  if (/linkedin\.com/.test(siteUrl)) { await close(); return { status: "failed", reason: "LinkedIn's Apply didn't open the company site", answers }; }
+  if (/linkedin\.com/.test(new URL(siteUrl).hostname)) {
+    const shot = await screenshot(site, `ext-nosite-${job.id}`);
+    const html = await saveHtml(site, `ext-nosite-${job.id}`);
+    logEvent(`Company site: LinkedIn's Apply stayed on ${siteUrl} for ${job.title} @ ${job.company}; page copy ${html}`, job.id, "warn");
+    await close();
+    return { status: "failed", reason: "LinkedIn's Apply didn't open the company site", answers, screenshot: shot };
+  }
   if (ACCOUNT_SITES.test(siteUrl)) { await close(); return manual(job, siteUrl, "the site needs an account"); }
 
   // 2. Company job page -> its own Apply button, until a form shows.
