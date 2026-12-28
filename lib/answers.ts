@@ -77,6 +77,8 @@ function fromProfile(q: string, p: Profile): string | null {
   if (has("last name") || has("surname")) return p.lastName || null;
   if (has("full name") || n === "name") return `${p.firstName} ${p.lastName}`.trim() || null;
   if (has("email")) return p.email || null;
+  if (/\b(mobile|phone|contact|whatsapp)( number| no)?\b/.test(n) && /(with|including|along with|plus) (the |your )?(country|isd|dial(l?ing)?) code/.test(n))
+    return p.phone ? `${(p.phoneCountryCode || "+91").replace(/\s+/g, "")} ${p.phone}` : null;
   if (/\b(mobile|phone|contact)( number| no)?\b/.test(n) && !has("country")) return p.phone || null;
   if (has("linkedin")) return p.linkedinUrl || null;
   if (has("github")) return p.githubUrl || null;
@@ -172,6 +174,22 @@ export async function resolveAnswer(opts: {
   if (/consent|privacy|agree|terms|declare|acknowledge/i.test(question)) {
     const yes = options.find((o) => /^(yes[, ]*)?(i )?(consent|agree|accept|acknowledge|confirm)|^yes$/i.test(o.trim()));
     if (yes) return { answer: yes, source: "profile" };
+  }
+
+  // 0f. "Phone / WhatsApp number (with country code)": the full number, e.g. +91 8329440369.
+  if (/\b(mobile|phone|contact|whatsapp)( number| no)?\b/i.test(question) && /(with|incl(uding|\.)?|along with|plus) (the |your )?(country|isd|dial(l?ing)?) code/i.test(question) && profile.phone)
+    return { answer: `${(profile.phoneCountryCode || "+91").replace(/\s+/g, "")} ${profile.phone}`, source: "profile" };
+
+  // 0e. Phone country / dialing code: the Profile's code (+91), whatever the wording or list.
+  if (/country.?code|dial(l?ing)?.?code|\bisd\b|calling code|phone (number )?country|mobile (number )?country|phone prefix|country (for|of) (phone|mobile)/i.test(question)
+    && !/(with|incl(uding|\.)?|along with|plus) (the |your )?(country|isd|dial(l?ing)?) code/i.test(question)) { // "number (with country code)" is the number itself
+    const code = (profile.phoneCountryCode || "+91").replace(/\s+/g, "");
+    const digits = code.replace(/\D/g, "");
+    if (!options.length) return { answer: code, source: "profile" };
+    const pick = options.find((o) => new RegExp(`\\+\\s*${digits}\\b`).test(o))
+      ?? options.find((o) => new RegExp(`(^|\\D)${digits}(\\D|$)`).test(o) && /india|\bin\b/i.test(o))
+      ?? (digits === "91" ? options.find((o) => /^\s*india\b/i.test(o)) : undefined);
+    if (pick) return { answer: pick, source: "profile" };
   }
 
   // 0c. Commuting / travelling to the job's location: always Yes (any wording).

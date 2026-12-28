@@ -115,7 +115,13 @@ export async function fillForm(page: Page, job: XJob, jobInfo: { title: string; 
     const type = (await el.evaluate((n) => n.tagName)) === "TEXTAREA" ? "textarea" : ((await el.getAttribute("type")) ?? "text");
     let value = await ask(label, type, [], required, (await el.getAttribute("name")) ?? (await el.getAttribute("id")) ?? "");
     if (value == null) continue;
-    if (type === "tel") value = value.replace(/^\+?91[\s-]*/, "").replace(/\s+/g, ""); // the country code is a separate picker
+    if (type === "tel") {
+      const code = (getProfile().phoneCountryCode || "+91").replace(/\s+/g, "");
+      value = value.replace(new RegExp(`^\\+?${code.replace(/\D/g, "")}[\\s-]*`), "").replace(/\s+/g, "");
+      await setPhoneCountry(page, el, code);
+      // No picker and the label asks for it: include the code in the number.
+      if (/with (country|isd) code|incl(uding|\.)? (country|isd) code/i.test(label)) value = `${code}${value}`;
+    }
     await el.click({ timeout: 3000 }).catch(() => {});
     await el.fill(value).catch(() => {});
     // Typeahead fields (city, college...): pick the suggestion that matches what was typed.
@@ -212,6 +218,42 @@ export async function fillForm(page: Page, job: XJob, jobInfo: { title: string; 
       answers.push({ question: text.slice(0, 120), answer: "checked", source: "consent" });
     }
   }
+}
+
+/** Phone boxes with a country picker beside them (flag + "+1"): make sure it says your code (+91). */
+async function setPhoneCountry(page: Page, el: Locator, code: string) {
+  const digits = code.replace(/\D/g, "");
+  const shown = await el.evaluate((n) => {
+    let a: Element | null = n.parentElement;
+    for (let i = 0; i < 4 && a; i++, a = a.parentElement) {
+      if (a.querySelectorAll('input[type="tel"], input[type="text"]').length > 1) break;
+      const sel = a.querySelector("select");
+      const t = (sel ? (sel as HTMLSelectElement).selectedOptions[0]?.text ?? "" : (a as HTMLElement).innerText) || "";
+      const m = t.match(/\+\s?(\d{1,4})/);
+      if (m) return { code: m[1], native: !!sel };
+    }
+    return null;
+  }).catch(() => null);
+  if (!shown || shown.code === digits) return;
+  const box = el.locator("xpath=ancestor::*[.//select or .//*[contains(text(),'+')]][1]");
+  if (shown.native) {
+    const sel = box.locator("select").first();
+    const label = await sel.locator("option").evaluateAll((os, d) => os.map((o) => (o as HTMLOptionElement).text)
+      .find((t) => new RegExp(`\\+\\s?${d}\\b`).test(t) || /^\s*india\b/i.test(t)) ?? null, digits);
+    if (label) await sel.selectOption({ label }).catch(() => {});
+    return;
+  }
+  // Custom picker: open it, search "India" if there's a search box, pick the +91 entry.
+  const trigger = box.locator('button, [role="combobox"], [aria-haspopup], [class*="flag" i], [class*="country" i]').first();
+  if (!(await trigger.isVisible().catch(() => false))) return;
+  await trigger.click({ timeout: 3000 }).catch(() => {});
+  await pause(400, 700);
+  const search = page.locator('input[type="search"]:visible, input[placeholder*="search" i]:visible').first();
+  if (await search.isVisible().catch(() => false)) { await search.fill("India").catch(() => {}); await pause(400, 700); }
+  const opt = page.locator('[role="option"]:visible, li:visible').filter({ hasText: new RegExp(`\\+\\s?${digits}\\b|^\\s*India\\b`) }).first();
+  if (await opt.isVisible().catch(() => false)) await opt.click().catch(() => {});
+  else await page.keyboard.press("Escape").catch(() => {});
+  await pause(200, 400);
 }
 
 /** The first visible button/link whose text matches. */
