@@ -22,7 +22,7 @@ export interface Settings {
   /** Prefer fresh jobs with few applicants. */
   earlyApply: { enabled: boolean; maxPostedHours: number; maxApplicants: number };
   easyApplyOnly: boolean;
-  /** LinkedIn jobs whose Apply opens the company's site: fill and submit the form there too. */
+  /** LinkedIn and Naukri jobs whose Apply opens the company's site: fill and submit the form there too. */
   externalApply: boolean;
   /** Start each round with LinkedIn's own feeds (Recommended for you, Easy Apply jobs) before the searches. */
   generalFeeds: boolean;

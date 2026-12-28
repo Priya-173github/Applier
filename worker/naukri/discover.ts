@@ -126,7 +126,7 @@ export async function discoverNaukri(page: Page, settings: Settings, want: numbe
         let reason: string | null = null;
         if (j.gone) [status, reason] = ["skipped", "Job no longer available"];
         else if (j.applied) [status, reason] = ["skipped", "Already applied"];
-        else if (j.external && !j.canApply && !top) [status, reason] = ["skipped", "Applies on company site"];
+        else if (j.external && !j.canApply && !top && !settings.externalApply) [status, reason] = ["skipped", "Applies on company site"];
         else if (exCompanies.some((c) => j.company.toLowerCase().includes(c))) [status, reason] = ["skipped", "Excluded company"];
         else if (settings.excludeTitleKeywords.some((w) => wordMatch(j.title, w))) [status, reason] = ["skipped", "Excluded title keyword"];
         else if (settings.maxYearsRequired > 0 && minYears != null && minYears > settings.maxYearsRequired) [status, reason] = ["skipped", `Asks for ${minYears}+ years`];

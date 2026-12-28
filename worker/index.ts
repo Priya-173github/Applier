@@ -20,7 +20,7 @@ import { discoverHirist } from "./hirist/discover";
 import { applyHirist } from "./hirist/apply";
 import { discoverShine } from "./shine/discover";
 import { applyShine } from "./shine/apply";
-import { applyExternal } from "./external/apply";
+import { applyExternal, applyNaukriExternal } from "./external/apply";
 import { discoverNaukri } from "./naukri/discover";
 import { applyNaukri } from "./naukri/apply";
 
@@ -182,7 +182,7 @@ async function tick(platform: Platform): Promise<number> {
     if (sameCompanyToday(job)) return;
     const done = appliedToday(platform);
     if (done >= target || kvGet(`limit:${platform}`, "") === today() || getSettings().paused) { stop = true; return; }
-    if (job.apply_type === "external" && !(platform === "linkedin" && getSettings().externalApply)) {
+    if (job.apply_type === "external" && !((platform === "linkedin" || platform === "naukri") && getSettings().externalApply)) {
       // A top company that applies on its own site: hand it to you with the link.
       run("INSERT INTO action_items(job_id, kind, question) VALUES(?, 'manual', ?)", job.id,
         `Top company: apply on ${job.company}'s own site. Open the job on LinkedIn and click Apply: ${job.url}`);
@@ -195,6 +195,7 @@ async function tick(platform: Platform): Promise<number> {
     let result;
     try {
       result = platform === "linkedin" && job.apply_type === "external" ? await applyExternal(page, job)
+        : platform === "naukri" && job.apply_type === "external" ? await applyNaukriExternal(page, job)
         : platform === "wellfound" ? await applyWellfound(page, job) : platform === "hirist" ? await applyHirist(page, job) : platform === "shine" ? await applyShine(page, job) : platform === "naukri" ? await applyNaukri(page, job) : await easyApply(page, job);
     } catch (e) {
       // Unexpected error: keep a screenshot and page copy so it can be diagnosed.

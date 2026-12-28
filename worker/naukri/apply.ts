@@ -1,7 +1,8 @@
 import type { Locator, Page } from "playwright";
 import fs from "node:fs";
 import { get, logEvent, run } from "../../lib/db";
-import { getProfile } from "../../lib/config";
+import { getProfile, getSettings } from "../../lib/config";
+import { applyNaukriExternal } from "../external/apply";
 import { resolveAnswer, matchOption } from "../../lib/answers";
 import { pause, safeClick, saveHtml, screenshot, typingDelay } from "../browser";
 import { fillStep, type ApplyResult, type Unknown } from "../linkedin/easyApply";
@@ -190,8 +191,13 @@ export async function applyNaukri(page: Page, job: NJob): Promise<ApplyResult> {
   if (j.applied) return { status: "skipped", reason: "Already applied", answers };
 
   const apply = page.locator("#apply-button:visible").or(page.getByRole("button", { name: /^apply$/i })).first();
-  if (!(await apply.isVisible({ timeout: 5000 }).catch(() => false)))
+  if (!(await apply.isVisible({ timeout: 5000 }).catch(() => false))) {
+    if (j.external && getSettings().externalApply) {
+      run("UPDATE jobs SET apply_type = 'external' WHERE id = ?", job.id);
+      return applyNaukriExternal(page, job);
+    }
     return { status: "skipped", reason: j.external ? "Applies on company site" : "No Apply button", answers };
+  }
 
   const popup = page.context().waitForEvent("page", { timeout: 4000 }).catch(() => null);
   await safeClick(apply);
@@ -199,6 +205,10 @@ export async function applyNaukri(page: Page, job: NJob): Promise<ApplyResult> {
   const tab = await popup;
   if (tab && !/naukri\.com/.test(tab.url())) {
     await tab.close().catch(() => {});
+    if (getSettings().externalApply) {
+      run("UPDATE jobs SET apply_type = 'external' WHERE id = ?", job.id);
+      return applyNaukriExternal(page, job);
+    }
     return { status: "skipped", reason: "Applies on company site", answers };
   }
   if (await naukriLoginNeeded(page)) {
