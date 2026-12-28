@@ -35,8 +35,11 @@ function similarity(a: string, b: string) {
 export function matchOption(value: string, options: string[]): string | null {
   if (!options.length) return value;
   const v = value.trim().toLowerCase();
+  // "1 – 2 years", "1-2 yrs" and "1 to 2 years" are the same answer.
+  const canon = (t: string) => t.toLowerCase().replace(/\s*(?:–|—|-|\bto\b)\s*/g, " to ").replace(/\byrs?\b/g, "years").replace(/\byear\b/g, "years").replace(/\s+/g, " ").trim();
   return (
     options.find((o) => o.trim().toLowerCase() === v) ??
+    options.find((o) => canon(o) === canon(value)) ??
     options.find((o) => o.trim().toLowerCase().startsWith(v) || v.startsWith(o.trim().toLowerCase())) ??
     options.find((o) => o.toLowerCase().includes(v)) ??
     numericOption(value, options) ??
@@ -46,6 +49,9 @@ export function matchOption(value: string, options: string[]): string | null {
 
 /** "1800000" -> "Rs 18 - 20 Lakh / Yr"; "1 year 6 months" -> "1 yrs". */
 function numericOption(value: string, options: string[]): string | null {
+  // A range answer ("1 – 2 years") counts as its start, so it lands in the matching range.
+  const range = value.match(/(\d+(?:\.\d+)?)\s*(?:–|—|-|to)\s*\d+(?:\.\d+)?\s*(?:years?|yrs?)/i);
+  if (range) value = `${range[1]} years`;
   const yrs = value.match(/(\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\D+(\d+)\s*months?)?/i);
   const lpa = value.match(/(\d+(?:\.\d+)?)\s*(?:lpa|lakhs?|lacs?)/i);
   let v = yrs ? Number(yrs[1]) + (yrs[2] ? Number(yrs[2]) / 12 : 0) : lpa ? Number(lpa[1]) * 100000 : Number(value.replace(/[, ]|rs\.?|inr|₹/gi, ""));
@@ -272,6 +278,7 @@ export async function resolveAnswer(opts: {
 
 /** Save an answer. Your own answers ('user') always win; an 'auto' answer never overwrites one of yours. */
 export function saveAnswer(question: string, answer: string, source: "user" | "auto" = "user") {
+  if (!/[a-z]{2,}/i.test(question)) return; // a blank / invisible question would match every unlabelled field
   run(
     `INSERT INTO answers(question, norm, answer, source) VALUES(?, ?, ?, ?)
      ON CONFLICT(norm) DO UPDATE SET answer = excluded.answer, question = excluded.question, source = excluded.source

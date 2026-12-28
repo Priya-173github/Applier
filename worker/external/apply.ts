@@ -22,7 +22,7 @@ const NO_SIGNUP = /amazon\.jobs|atoz\.amazon/i;
 const APPLY_BTN = /^\W*(click here to apply|apply here|apply( now| online| manually)?|apply for (this|the) (position|job|role|opening|vacancy)|apply to (this|the) job|start (your )?application|i'?m interested|submit (your )?application|send (your )?(cv|resume))\W*$/i;
 const SUBMIT_BTN = /^(submit( (your )?application)?|apply( now)?|apply for this (position|job|role)|send( application)?|finish|complete( application)?)$/i;
 const NEXT_BTN = /^(next|continue|save (and|&) continue|proceed)$/i;
-const SENT = /thank(s| you)( so much)? for (applying|your (application|interest))|application (has been |was )?(received|submitted|sent|successful)|successfully (applied|submitted)|we('ve| have) received your application|your application is (in|complete)/i;
+const SENT = /thank(s| you)( so much)? for (applying|your (application|interest|submission)|submitting|reaching out|contacting)|got it\.? thanks|we('ll| will) (reply|respond|get back|be in touch|contact you|review)|(application|submission|form) (has been |was )?(sent|submitted|received) successfully|successfully (sent|received)|application (has been |was )?(received|submitted|sent|successful)|successfully (applied|submitted)|we('ve| have) received your application|your application is (in|complete)/i;
 const ACCOUNT_TEXT = /sign in to apply|log ?in to apply|create (an |your )?account to (apply|continue)|register to apply/i;
 
 /** Hand the job to you: Action needed item with the company link. */
@@ -37,24 +37,44 @@ function manual(job: XJob, url: string, why: string): ApplyResult {
 async function fieldInfo(el: Locator): Promise<{ label: string; required: boolean }> {
   return el.evaluate((node) => {
     const e = node as HTMLInputElement;
-    const txt = (n: Element | null | undefined) => ((n as HTMLElement | null)?.innerText ?? "").replace(/\s+/g, " ").trim();
+    // Text of a label without invisible characters, the field's own options, or validation messages.
+    const ERR = /(please (fill (out|in)|select|enter|choose|provide)[^.!]*[.!]?|this field is required\.?|field is required\.?|is required\.?$|invalid[^.]*\.)/gi;
+    const clean = (t: string) => t.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(ERR, " ").replace(/\s+/g, " ").trim();
+    const txt = (n: Element | null | undefined) => {
+      if (!n) return "";
+      const c = n.cloneNode(true) as HTMLElement;
+      c.querySelectorAll("select, option, input, textarea, [class*='error' i], [role='alert'], [aria-hidden='true'], script, style").forEach((x) => x.remove());
+      return clean(c.textContent ?? "");
+    };
+    const ok = (t: string) => /[a-z]{2,}/i.test(t);
     const fieldsIn = (n: Element) => n.querySelectorAll("input:not([type=hidden]), select, textarea").length;
     let label = "";
     if (e.id) label = txt(document.querySelector(`label[for="${CSS.escape(e.id)}"]`));
-    if (!label && e.getAttribute("aria-labelledby"))
+    if (!ok(label) && e.getAttribute("aria-labelledby"))
       label = e.getAttribute("aria-labelledby")!.split(" ").map((id) => txt(document.getElementById(id))).join(" ");
-    if (!label) label = e.getAttribute("aria-label") ?? "";
-    if (!label && e.closest("label")) label = txt(e.closest("label"));
-    if (!label) {
-      // The nearest wrapper holding only this field and a label/legend/heading.
-      for (let a = e.parentElement, i = 0; a && i < 7 && !label; a = a.parentElement, i++) {
+    if (!ok(label)) label = clean(e.getAttribute("aria-label") ?? "");
+    if (!ok(label) && e.closest("label")) label = txt(e.closest("label"));
+    if (!ok(label)) {
+      // The nearest wrapper holding only this field: its label/legend/heading, or a short text line just before it
+      // (e.g. <p>Full Name</p><div><input></div>).
+      for (let a: Element | null = e.parentElement, i = 0; a && i < 6 && !ok(label); a = a.parentElement, i++) {
         if (fieldsIn(a) > 1 && !(e.type === "radio" || e.type === "checkbox")) break;
-        const l = a.querySelector("label, legend, [class*='label' i], h3, h4");
-        if (l && !l.contains(e)) label = txt(l);
+        for (const l of a.querySelectorAll("label, legend, [class*='label' i], h3, h4, h5, h6")) {
+          if (l.contains(e) || l.closest("[aria-hidden='true']")) continue;
+          const t = txt(l);
+          if (ok(t)) { label = t; break; }
+        }
+        if (ok(label)) break;
+        for (let s = a.previousElementSibling, k = 0; s && k < 2 && !ok(label); s = s.previousElementSibling, k++) {
+          if (fieldsIn(s) > 0) break;
+          const t = txt(s);
+          if (ok(t) && t.length <= 120) label = t;
+        }
       }
     }
-    if (!label) label = (e.getAttribute("placeholder") ?? "").replace(/^(enter|select|type|search)\s+/i, "");
-    if (!label && e.name) label = e.name.replace(/.*[.[]/, "").replace(/[_\]]+/g, " ");
+    if (!ok(label)) label = clean(e.getAttribute("placeholder") ?? "").replace(/^(enter|select|type|search)\s+(your\s+)?/i, "");
+    if (!ok(label) && e.name) label = e.name.replace(/.*[.[]/, "").replace(/[_\]-]+/g, " ");
+    if (!ok(label)) label = "";
     let required = e.required || e.getAttribute("aria-required") === "true" || /\*/.test(label);
     for (let a = e.parentElement, i = 0; a && i < 5 && !required; a = a.parentElement, i++)
       if (fieldsIn(a) <= 1 && a.querySelector("[class*='required' i]")) required = true;
@@ -66,11 +86,22 @@ async function isFilled(el: Locator) {
   return ((await el.inputValue().catch(() => "x")) || "").trim().length > 0;
 }
 
+/** Refuse answers that can't belong in the field (an email box gets an email, a phone box a number, a name no digits). */
+function fits(label: string, type: string, value: string): boolean {
+  const l = label.toLowerCase();
+  if (type === "email" || /\be-?mail\b/.test(l)) return /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(value.trim());
+  if (type === "tel" || /\b(phone|mobile|whatsapp|contact (number|no))\b/.test(l)) { const d = value.replace(/\D/g, ""); return d.length >= 7 && d.length <= 15; }
+  if (/\blinkedin\b/.test(l)) return /linkedin\.com/i.test(value);
+  if (/\b(github|portfolio|website|url)\b/.test(l) && !/\?/.test(l)) return /^https?:\/\/|\.[a-z]{2,}/i.test(value);
+  if (/^(full |first |last |middle |sur)?name\b|^(your )?name$/.test(l)) return !/\d/.test(value) && value.trim().length > 1;
+  return true;
+}
+
 export async function fillForm(page: Page, job: XJob, jobInfo: { title: string; company: string; location?: string; description?: string },
   answers: ApplyResult["answers"], unknowns: Unknown[]) {
   const profile = getProfile();
   const ask = async (question: string, fieldType: string, options: string[], required: boolean, name = "") => {
-    if (!question) return null;
+    if (!/[a-z]{2,}/i.test(question)) return null; // no readable question: never guess
     // Optional extras (education / work-history blocks, dates, summaries) are left empty rather than guessed:
     // your resume is attached and covers them.
     if (!required && (/education|experience|employment|work_?history/i.test(name) || /^(start|end|from|to)( date)?$|summary|description|industry|discipline/i.test(question))) return null;
@@ -102,6 +133,10 @@ export async function fillForm(page: Page, job: XJob, jobInfo: { title: string; 
     }
   }
 
+  // Sections 2-4 run twice: answering a dropdown can reveal new fields (e.g. "Why do you want to work in Jind?").
+  // Each field is tried once (marked), so the second pass only looks at fields that just appeared.
+  const firstTry = (el: Locator) => el.evaluate((n) => { const t = n.hasAttribute("data-applier-tried"); n.setAttribute("data-applier-tried", "1"); return !t; }).catch(() => false);
+  for (let pass = 0; pass < 2; pass++) {
   // 2. Text fields.
   const inputs = page.locator(
     'input[type="text"]:visible, input[type="email"]:visible, input[type="tel"]:visible, input[type="url"]:visible, input[type="number"]:visible, input:not([type]):visible, textarea:visible',
@@ -109,12 +144,19 @@ export async function fillForm(page: Page, job: XJob, jobInfo: { title: string; 
   for (let i = 0; i < (await inputs.count()); i++) {
     const el = inputs.nth(i);
     if (await isFilled(el)) continue;
+    if (!(await firstTry(el))) continue;
     if ((await el.getAttribute("role")) === "combobox" || (await el.getAttribute("aria-readonly")) === "true" || (await el.getAttribute("readonly")) != null) continue;
     if (/recaptcha|captcha/i.test((await el.getAttribute("name")) ?? "")) continue;
     const { label, required } = await fieldInfo(el);
     const type = (await el.evaluate((n) => n.tagName)) === "TEXTAREA" ? "textarea" : ((await el.getAttribute("type")) ?? "text");
     let value = await ask(label, type, [], required, (await el.getAttribute("name")) ?? (await el.getAttribute("id")) ?? "");
     if (value == null) continue;
+    if (!fits(label, type, value)) {
+      logEvent(`Company form: "${value.slice(0, 40)}" doesn't fit "${label.slice(0, 60)}"; left empty`, job.id, "warn");
+      answers.pop();
+      if (required) unknowns.push({ question: label, fieldType: type, options: [] });
+      continue;
+    }
     if (type === "tel") {
       const code = (getProfile().phoneCountryCode || "+91").replace(/\s+/g, "");
       value = value.replace(new RegExp(`^\\+?${code.replace(/\D/g, "")}[\\s-]*`), "").replace(/\s+/g, "");
@@ -136,11 +178,15 @@ export async function fillForm(page: Page, job: XJob, jobInfo: { title: string; 
   for (let i = 0; i < (await selects.count()); i++) {
     const el = selects.nth(i);
     const opts = await el.locator("option").evaluateAll((os) => os.map((o) => ({ text: (o as HTMLOptionElement).text.trim(), value: (o as HTMLOptionElement).value, selected: (o as HTMLOptionElement).selected })));
-    const placeholder = (t: string) => /^(select|choose|please select|--|none)\b/i.test(t) || !t;
+    const placeholder = (t: string) => /^\W*(select|choose|please (select|choose)|none)\b/i.test(t) || /^\W*$/.test(t);
     const cur = opts.find((o) => o.selected);
     if (cur && cur.value && !placeholder(cur.text)) continue;
-    const { label, required } = await fieldInfo(el);
+    if (!(await firstTry(el))) continue;
+    const info = await fieldInfo(el);
     const real = opts.filter((o) => o.value && !placeholder(o.text)).map((o) => o.text);
+    // No label at all (only "—Please select—"): the choices themselves say what's asked.
+    const label = info.label || (real.length ? `Which of these applies to you: ${real.join(" / ")}?` : "");
+    const required = info.required;
     const value = await ask(label, "select", real, required);
     if (value != null) await el.selectOption({ label: matchOption(value, real) ?? value }).catch(() => {});
   }
@@ -158,6 +204,7 @@ export async function fillForm(page: Page, job: XJob, jobInfo: { title: string; 
     });
     const editable = (await el.getAttribute("aria-readonly")) !== "true" && (await el.evaluate((n) => n.tagName)) === "INPUT";
     if (hasValue || (editable && (await isFilled(el)))) continue;
+    if (!(await firstTry(el))) continue;
     const { label, required } = await fieldInfo(el);
     // react-select's own input is ~0px wide: open the visible box around it (or use the keyboard).
     const control = el.locator('xpath=ancestor::*[contains(@class,"control") or contains(@class,"Control")][1]');
@@ -173,6 +220,7 @@ export async function fillForm(page: Page, job: XJob, jobInfo: { title: string; 
     else await page.keyboard.press("Escape").catch(() => {});
     await pause(300, 500);
   }
+  } // passes
 
   // 5. Radio groups (by name).
   const radioNames = await page.locator('input[type="radio"]').evaluateAll((rs) => [...new Set(rs.map((r) => (r as HTMLInputElement).name).filter(Boolean))]);
@@ -218,6 +266,9 @@ export async function fillForm(page: Page, job: XJob, jobInfo: { title: string; 
       answers.push({ question: text.slice(0, 120), answer: "checked", source: "consent" });
     }
   }
+  // The same question can be met twice (two passes): ask you once.
+  const seen = new Set<string>();
+  unknowns.splice(0, unknowns.length, ...unknowns.filter((u) => !seen.has(u.question.toLowerCase()) && !!seen.add(u.question.toLowerCase())));
 }
 
 /** Phone boxes with a country picker beside them (flag + "+1"): make sure it says your code (+91). */
@@ -456,11 +507,39 @@ async function companySite(page: Page, firstSite: Page, job: XJob, state: { url:
     break;
   }
 
-  // 4. Confirmation.
+  // 4. Confirmation. If the form complains instead, fix what it can once (phone in +91 format, fields that only
+  // appeared after Submit) and submit again.
   let done = false;
-  for (let i = 0; i < 20 && !done; i++) {
-    await pause(500, 700);
-    done = (await site.getByText(SENT).first().isVisible().catch(() => false)) || /thank|success|confirm|submitted|applied/i.test(new URL(site.url()).pathname);
+  for (let attempt = 0; attempt < 2 && !done; attempt++) {
+    for (let i = 0; i < 20 && !done; i++) {
+      await pause(500, 700);
+      done = (await site.getByText(SENT).first().isVisible().catch(() => false)) || /thank|success|confirm|submitted|applied/i.test(new URL(site.url()).pathname);
+    }
+    if (done || attempt > 0) break;
+    const body = await site.locator("body").innerText().catch(() => "");
+    let changed = false;
+    if (/(phone|mobile)[^.\n]{0,80}(\+\s?\d{1,3}\s?\d{6,}|country code|format)|(\+\s?\d{1,3}\s?\d{6,}|country code)[^.\n]{0,40}format/i.test(body)) {
+      const p = getProfile();
+      const full = `${(p.phoneCountryCode || "+91").replace(/\s+/g, "")} ${p.phone}`;
+      const tels = site.locator('input[type="tel"]:visible');
+      for (let k = 0; k < (await tels.count()); k++) { await tels.nth(k).fill(full).catch(() => {}); changed = true; }
+      if (changed) logEvent(`Company form wanted the phone as ${full}; fixed and submitting again`, job.id);
+    }
+    const unknowns: Unknown[] = [];
+    const before = answers.length;
+    await fillForm(site, job, jobInfo, answers, unknowns);
+    if (unknowns.length) {
+      const shot = await screenshot(site, `ext-q-${job.id}`);
+      for (const u of unknowns)
+        run("INSERT INTO action_items(job_id, kind, question, field_type, options_json, screenshot) VALUES(?, 'question', ?, ?, ?, ?)",
+          job.id, u.question, u.fieldType, JSON.stringify(u.options), shot);
+      await close();
+      return { status: "action_needed", reason: `${unknowns.length} question(s) need your answer`, answers, screenshot: shot };
+    }
+    if (!changed && answers.length === before) break; // nothing new to fix
+    const again = await button(site, SUBMIT_BTN);
+    if (!again) break;
+    await safeClick(again);
   }
   const shot = await screenshot(site, `${done ? "ext-applied" : "ext-unsure"}-${job.id}`);
   if (done) { await close(); return { status: "applied", answers, screenshot: shot }; }
