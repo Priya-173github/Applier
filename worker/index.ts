@@ -198,6 +198,11 @@ async function tick(platform: Platform): Promise<number> {
         : platform === "naukri" && job.apply_type === "external" ? await applyNaukriExternal(page, job)
         : platform === "wellfound" ? await applyWellfound(page, job) : platform === "hirist" ? await applyHirist(page, job) : platform === "shine" ? await applyShine(page, job) : platform === "naukri" ? await applyNaukri(page, job) : await easyApply(page, job);
     } catch (e) {
+      if (stopping || /Target page, context or browser has been closed/i.test((e as Error).message)) {
+        // Stopped (or the tab was closed) mid-application: not the job's fault, try it again next time.
+        run("UPDATE jobs SET status = 'queued', attempts = MAX(attempts - 1, 0) WHERE id = ?", job.id);
+        throw e;
+      }
       // Unexpected error: keep a screenshot and page copy so it can be diagnosed.
       const shot = await screenshot(page, `error-${job.id}`).catch(() => undefined);
       const html = await saveHtml(page, `error-${job.id}`).catch(() => "");
@@ -270,7 +275,9 @@ async function tick(platform: Platform): Promise<number> {
   return 0; // turn finished: hand over to the next platform
 }
 
+let stopping = false; // set by Stop: errors from the closing browser are expected then, not failures
 async function shutdown() {
+  stopping = true;
   for (const p of BUILT) setWorkerStatus("idle", "Worker stopped", p);
   setWorkerStatus("idle", "Worker stopped");
   if (kvGet("worker_pid", 0) === process.pid) kvSet("worker_pid", 0);
@@ -302,6 +309,7 @@ async function turn(platform: Platform): Promise<number> {
     return await tick(platform);
   } catch (e) {
     const msg = (e as Error).message;
+    if (stopping) return 60_000; // Stop was clicked mid-step: the browser closing under it is not an error
     if (/profile is already in use|Opening in existing browser session/i.test(msg)) {
       // Another worker (or `npm run login`) already has the agent's Chrome open.
       const tip = "Another worker or login window is already using the agent's Chrome. Run ONE worker: `npm run worker` runs every ticked site at the same time.";
