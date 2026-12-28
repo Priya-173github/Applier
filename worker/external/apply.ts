@@ -15,7 +15,7 @@ import type { ApplyResult, Unknown } from "../linkedin/easyApply";
 type XJob = { id: number; external_id: string; url: string; title: string; company: string };
 
 /** Sites that always need an account (or are multi-page portals we can't do yet). */
-const ACCOUNT_SITES = /myworkdayjobs|workday\.com|taleo\.net|successfactors|icims\.com|brassring|oraclecloud\.com|jobvite\.com\/.*\/login|phenompeople|avature/i;
+const ACCOUNT_SITES = /amazon\.jobs|atoz\.amazon|myworkdayjobs|workday\.com|taleo\.net|successfactors|icims\.com|brassring|oraclecloud\.com|jobvite\.com\/.*\/login|phenompeople|avature/i;
 const APPLY_BTN = /^(apply( now)?|apply for this (position|job|role|opening)|apply to this job|start (your )?application|apply online|i'?m interested|submit (your )?application)$/i;
 const SUBMIT_BTN = /^(submit( (your )?application)?|apply( now)?|apply for this (position|job|role)|send( application)?|finish|complete( application)?)$/i;
 const NEXT_BTN = /^(next|continue|save (and|&) continue|proceed)$/i;
@@ -223,7 +223,29 @@ async function button(page: Page, re: RegExp): Promise<Locator | null> {
 const formFieldCount = (page: Page) =>
   page.locator('input[type="email"]:visible, input[type="tel"]:visible, input[type="text"]:visible, input:not([type]):visible, textarea:visible, input[type="file"]').count();
 
+const LIMIT_MS = 4 * 60_000;
+
+/** One company-site application, never longer than 4 minutes; every tab it opened is closed afterwards. */
 export async function applyExternal(page: Page, job: XJob): Promise<ApplyResult> {
+  const opened: Page[] = [];
+  const state = { url: job.url };
+  // Only tabs opened by this LinkedIn tab (other sites' workers share the browser).
+  const onPage = (p: Page) => { p.opener().then((o) => { if (o === page) opened.push(p); }).catch(() => {}); };
+  page.context().on("page", onPage);
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const timeout = new Promise<ApplyResult>((res) => {
+      timer = setTimeout(() => res(manual(job, state.url, "the company site took too long; it may need an account")), LIMIT_MS);
+    });
+    return await Promise.race([applyExternalSteps(page, job, opened, state), timeout]);
+  } finally {
+    clearTimeout(timer);
+    page.context().off("page", onPage);
+    for (const p of opened) await p.close().catch(() => {});
+  }
+}
+
+async function applyExternalSteps(page: Page, job: XJob, opened: Page[], state: { url: string }): Promise<ApplyResult> {
   const answers: ApplyResult["answers"] = [];
   // 1. LinkedIn job page -> its Apply button (opens the company site, usually in a new tab).
   await page.goto(job.url, { waitUntil: "domcontentloaded" });
@@ -237,33 +259,39 @@ export async function applyExternal(page: Page, job: XJob): Promise<ApplyResult>
     if (!u) return null;
     try {
       const x = new URL(u, "https://www.linkedin.com");
-      if (!/linkedin\.com$/.test(x.hostname)) return x.href;
+      if (!/linkedin\.com$/.test(x.hostname)) return /^https?:$/.test(x.protocol) ? x.href : null;
       const inner = x.searchParams.get("url") ?? x.searchParams.get("redirectUrl") ?? x.searchParams.get("dest");
       return inner && /^https?:/.test(inner) && !/linkedin\.com/.test(new URL(inner).hostname) ? inner : null;
     } catch { return null; }
   };
   const href = outside(await liApply.getAttribute("href").catch(() => null));
-  const popup = page.context().waitForEvent("page", { timeout: 15000 }).catch(() => null);
   await safeClick(liApply);
   await pause(1500, 2500);
   // LinkedIn sometimes asks first ("Continue to apply" / share profile).
   const cont = page.locator('[role="dialog"]:visible').getByRole("button", { name: /continue|apply/i }).first();
   if (await cont.isVisible().catch(() => false)) await safeClick(cont);
-  const site = (await popup) ?? page;
-  await site.waitForLoadState("domcontentloaded").catch(() => {});
-  // Still on LinkedIn ("You're leaving LinkedIn" page, or a slow redirect): click through, or follow the link ourselves.
-  for (let i = 0; i < 15 && /linkedin\.com/.test(new URL(site.url()).hostname); i++) {
-    const leave = site.getByRole("button", { name: /^(continue|follow link|leave linkedin|go to (site|link)|proceed)/i })
-      .or(site.getByRole("link", { name: /^(continue|follow link|leave linkedin|go to (site|link)|proceed)/i })).first();
-    if (await leave.isVisible().catch(() => false)) { await safeClick(leave); await pause(1500, 2500); continue; }
-    const target = outside(site.url()) ?? (i >= 4 ? href : null);
-    if (target) { await site.goto(target, { waitUntil: "domcontentloaded" }).catch(() => {}); break; }
+  // Wait for the company site: the new tab starts blank and may pass through LinkedIn's redirect / "You're leaving LinkedIn".
+  const host = (u: string) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.hostname : ""; } catch { return ""; } };
+  let site: Page = page;
+  for (let i = 0; i < 20; i++) {
+    site = opened.at(-1) ?? page;
+    const h = host(site.url());
+    if (h && !/linkedin\.com$/.test(h)) break;
+    if (/linkedin\.com$/.test(h) && (site !== page || i >= 3)) {
+      const leave = site.getByRole("button", { name: /^(continue|follow link|leave linkedin|go to (site|link)|proceed)/i })
+        .or(site.getByRole("link", { name: /^(continue|follow link|leave linkedin|go to (site|link)|proceed)/i })).first();
+      if (await leave.isVisible().catch(() => false)) { await safeClick(leave); await pause(1500, 2500); continue; }
+      const target = outside(site.url()) ?? (i >= 6 ? href : null);
+      if (target) { await site.goto(target, { waitUntil: "domcontentloaded" }).catch(() => {}); continue; }
+    }
     await pause(900, 1100);
   }
+  await site.waitForLoadState("domcontentloaded").catch(() => {});
   await pause(2500, 4000);
   const siteUrl = site.url();
+  state.url = siteUrl;
   const close = async () => { if (site !== page) await site.close().catch(() => {}); };
-  if (/linkedin\.com/.test(new URL(siteUrl).hostname)) {
+  if (!host(siteUrl) || /linkedin\.com$/.test(host(siteUrl))) {
     const shot = await screenshot(site, `ext-nosite-${job.id}`);
     const html = await saveHtml(site, `ext-nosite-${job.id}`);
     logEvent(`Company site: LinkedIn's Apply stayed on ${siteUrl} for ${job.title} @ ${job.company}; page copy ${html}`, job.id, "warn");
@@ -280,7 +308,7 @@ export async function applyExternal(page: Page, job: XJob): Promise<ApplyResult>
     await safeClick(b);
     await pause(2500, 3500);
     const t = await tab;
-    if (t) { await close(); return manual(job, t.url(), "the form opens in yet another window"); }
+    if (t) { const u = t.url(); await t.close().catch(() => {}); await close(); return manual(job, u, "the form opens in yet another window"); }
   }
   if (await site.locator('input[type="password"]:visible').first().isVisible().catch(() => false)
     || (await site.getByText(ACCOUNT_TEXT).first().isVisible().catch(() => false))) {
