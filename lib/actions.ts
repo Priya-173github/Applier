@@ -123,6 +123,7 @@ export async function updateSettings(form: FormData) {
     earlyApply: { enabled: form.get("earlyEnabled") === "on", maxPostedHours: num(form, "maxPostedHours", 72), maxApplicants: num(form, "maxApplicants", 100) },
     easyApplyOnly: form.get("easyApplyOnly") === "on",
     externalApply: form.get("externalApply") === "on",
+    accountEmail: str(form, "accountEmail") || cur.accountEmail,
     generalFeeds: form.get("generalFeeds") === "on",
     searches,
     excludeCompanies: list(form, "excludeCompanies"),
@@ -196,4 +197,22 @@ export async function updateProfile(form: FormData) {
   saveProfile(p);
   revalidatePath("/profile");
   redirect(`/profile?saved=1${note}`);
+}
+
+// ---------- Site accounts (company career sites) ----------
+
+export async function updateSiteAccount(form: FormData) {
+  const id = num(form, "id");
+  const email = str(form, "email");
+  const password = String(form.get("password") ?? ""); // kept exactly as typed
+  if (!id || !email || !password) return;
+  // A password you typed in is taken as correct: the agent tries it next time.
+  run("UPDATE site_accounts SET email = ?, password = ?, status = CASE WHEN status IN ('failed', 'exists') THEN 'active' ELSE status END, note = NULL, updated_at = datetime('now') WHERE id = ?",
+    email, password, id);
+  revalidatePath("/accounts");
+}
+
+export async function deleteSiteAccount(form: FormData) {
+  run("DELETE FROM site_accounts WHERE id = ?", num(form, "id"));
+  revalidatePath("/accounts");
 }

@@ -46,7 +46,7 @@ function open(): DatabaseSync {
     CREATE TABLE IF NOT EXISTS action_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       job_id INTEGER,
-      kind TEXT NOT NULL,            -- question | login | captcha | error | manual (apply yourself on the company site)
+      kind TEXT NOT NULL,            -- question | login | captcha | error | manual (apply yourself on the company site) | verify (confirm a new site account's email)
       question TEXT,
       field_type TEXT,               -- text | number | select | radio | checkbox | textarea
       options_json TEXT,
@@ -74,6 +74,17 @@ function open(): DatabaseSync {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+  // Accounts the agent created on company career sites (Settings -> Site accounts). Local only; never logged.
+  db.exec(`CREATE TABLE IF NOT EXISTS site_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    host TEXT NOT NULL UNIQUE,
+    company TEXT, url TEXT,
+    email TEXT NOT NULL, password TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'creating',  -- creating | active | needs_verification | exists | failed
+    note TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  )`);
   // Answer bank: who wrote each answer ('user' = you, 'auto' = written by the AI and saved for reuse).
   const cols = (db.prepare("PRAGMA table_info(answers)").all() as { name: string }[]).map((c) => c.name);
   if (!cols.includes("source")) db.exec("ALTER TABLE answers ADD COLUMN source TEXT NOT NULL DEFAULT 'user'");

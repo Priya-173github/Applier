@@ -24,6 +24,8 @@ export interface Settings {
   easyApplyOnly: boolean;
   /** LinkedIn and Naukri jobs whose Apply opens the company's site: fill and submit the form there too. */
   externalApply: boolean;
+  /** Email used to create accounts on company career sites that require one. */
+  accountEmail: string;
   /** Start each round with LinkedIn's own feeds (Recommended for you, Easy Apply jobs) before the searches. */
   generalFeeds: boolean;
   searches: Search[];
@@ -71,6 +73,7 @@ export const DEFAULT_SETTINGS: Settings = {
   earlyApply: { enabled: true, maxPostedHours: 72, maxApplicants: 100 },
   easyApplyOnly: true,
   externalApply: false,
+  accountEmail: "paripriya173@gmail.com",
   generalFeeds: true,
   searches: [{ keywords: "Software Engineer", location: "India" }],
   excludeCompanies: [],

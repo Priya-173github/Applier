@@ -9,6 +9,7 @@ const ITEMS = [
   { href: "/actions-needed", icon: "bell", label: "Action needed" },
   { href: "/logs", icon: "logs", label: "Logs" },
   { href: "/answers", icon: "book", label: "Answer bank" },
+  { href: "/accounts", icon: "lock", label: "Site accounts" },
   { href: "/profile", icon: "user", label: "Profile" },
 ];
 

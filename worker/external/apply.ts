@@ -12,12 +12,14 @@ import { matchOption, resolveAnswer } from "../../lib/answers";
 import { pause, safeClick, saveHtml, screenshot } from "../browser";
 import type { ApplyResult, Unknown } from "../linkedin/easyApply";
 import { naukriLoginNeeded, raiseNaukriLogin } from "../naukri/discover";
+import { handleAccountWall, looksLikeAccountWall } from "./account";
 
 type XJob = { id: number; external_id: string; url: string; title: string; company: string };
 
 /** Sites that always need an account (or are multi-page portals we can't do yet). */
-const ACCOUNT_SITES = /amazon\.jobs|atoz\.amazon|myworkdayjobs|workday\.com|taleo\.net|successfactors|icims\.com|brassring|oraclecloud\.com|jobvite\.com\/.*\/login|phenompeople|avature/i;
-const APPLY_BTN = /^(apply( now)?|apply for this (position|job|role|opening)|apply to this job|start (your )?application|apply online|i'?m interested|submit (your )?application)$/i;
+/** Sites where the agent can't make an account itself (Amazon sign-in needs a phone code). */
+const NO_SIGNUP = /amazon\.jobs|atoz\.amazon/i;
+const APPLY_BTN = /^\W*(click here to apply|apply here|apply( now| online| manually)?|apply for (this|the) (position|job|role|opening|vacancy)|apply to (this|the) job|start (your )?application|i'?m interested|submit (your )?application|send (your )?(cv|resume))\W*$/i;
 const SUBMIT_BTN = /^(submit( (your )?application)?|apply( now)?|apply for this (position|job|role)|send( application)?|finish|complete( application)?)$/i;
 const NEXT_BTN = /^(next|continue|save (and|&) continue|proceed)$/i;
 const SENT = /thank(s| you)( so much)? for (applying|your (application|interest))|application (has been |was )?(received|submitted|sent|successful)|successfully (applied|submitted)|we('ve| have) received your application|your application is (in|complete)/i;
@@ -329,7 +331,8 @@ export function applyNaukriExternal(page: Page, job: XJob): Promise<ApplyResult>
 }
 
 /** On the company's site: find the form, fill it, submit, confirm. */
-async function companySite(page: Page, site: Page, job: XJob, state: { url: string }, board: string): Promise<ApplyResult> {
+async function companySite(page: Page, firstSite: Page, job: XJob, state: { url: string }, board: string): Promise<ApplyResult> {
+  let site = firstSite;
   const answers: ApplyResult["answers"] = [];
   const siteUrl = site.url();
   state.url = siteUrl;
@@ -342,21 +345,49 @@ async function companySite(page: Page, site: Page, job: XJob, state: { url: stri
     await close();
     return { status: "failed", reason: `${board}'s Apply didn't open the company site`, answers, screenshot: shot };
   }
-  if (ACCOUNT_SITES.test(siteUrl)) { await close(); return manual(job, siteUrl, "the site needs an account"); }
+  if (NO_SIGNUP.test(siteUrl)) { await close(); return manual(job, siteUrl, "the site needs an account"); }
+  const row = get<{ location: string | null; description: string | null }>("SELECT location, description FROM jobs WHERE id = ?", job.id);
+  const jobInfo = { title: job.title, company: job.company, location: row?.location ?? "", description: row?.description ?? "" };
 
-  // 2. Company job page -> its own Apply button, until a form shows.
-  for (let hop = 0; hop < 3 && (await formFieldCount(site)) < 3; hop++) {
-    const b = await button(site, APPLY_BTN);
-    if (!b) break;
-    const tab = site.context().waitForEvent("page", { timeout: 3000 }).catch(() => null);
-    await safeClick(b);
-    await pause(2500, 3500);
-    const t = await tab;
-    if (t) { const u = t.url(); await t.close().catch(() => {}); await close(); return manual(job, u, "the form opens in yet another window"); }
+  // 2. Company job page -> its own Apply button, until a form shows. Sign-in / sign-up pages on the way:
+  // sign in with the saved account for this site, or create one (Settings -> Site accounts).
+  let accountDone = false;
+  for (let round = 0; round < 2; round++) {
+    for (let hop = 0; hop < 3 && (await formFieldCount(site)) < 3; hop++) {
+      const b = await button(site, APPLY_BTN);
+      if (!b) break;
+      const tab = site.context().waitForEvent("page", { timeout: 3000 }).catch(() => null);
+      await safeClick(b);
+      await pause(2500, 3500);
+      const t = await tab;
+      if (t) {
+        // The form opens in another tab (e.g. the company's HR portal): carry on there.
+        await t.waitForLoadState("domcontentloaded").catch(() => {});
+        await pause(2000, 3000);
+        await close();
+        site = t;
+        state.url = t.url();
+      }
+    }
+    const wall = (await looksLikeAccountWall(site)) || (await site.getByText(ACCOUNT_TEXT).first().isVisible().catch(() => false));
+    if (!wall || accountDone) break;
+    const acc = await handleAccountWall(site, job, (p) => fillForm(p, job, jobInfo, [], []));
+    if (!acc.ok) {
+      const url = site.url();
+      await close();
+      if (acc.kind === "verify") {
+        run("INSERT INTO action_items(job_id, kind, question) VALUES(?, 'verify', ?)", job.id,
+          `New account on ${job.company}'s career site: ${acc.why}. Then click Done and the agent signs in and applies. Site: ${url}`);
+        logEvent(`Company site for ${job.title} @ ${job.company}: account needs email verification; added to Action needed`, job.id, "warn");
+        return { status: "action_needed", reason: "Verify the new site account's email", answers };
+      }
+      return manual(job, url, acc.why);
+    }
+    accountDone = true;
+    await pause(2000, 3000);
   }
-  if (await site.locator('input[type="password"]:visible').first().isVisible().catch(() => false)
-    || (await site.getByText(ACCOUNT_TEXT).first().isVisible().catch(() => false))) {
-    await close(); return manual(job, site.url(), "the site needs an account");
+  if (await site.locator('input[type="password"]:visible').first().isVisible().catch(() => false)) {
+    await close(); return manual(job, site.url(), "the site still asks to sign in");
   }
   if ((await formFieldCount(site)) < 3) {
     const html = await saveHtml(site, `ext-noform-${job.id}`);
@@ -364,8 +395,6 @@ async function companySite(page: Page, site: Page, job: XJob, state: { url: stri
   }
 
   // 3. Fill (and go through Next pages if any), then submit.
-  const row = get<{ location: string | null; description: string | null }>("SELECT location, description FROM jobs WHERE id = ?", job.id);
-  const jobInfo = { title: job.title, company: job.company, location: row?.location ?? "", description: row?.description ?? "" };
   for (let step = 0; step < 6; step++) {
     const unknowns: Unknown[] = [];
     await fillForm(site, job, jobInfo, answers, unknowns);

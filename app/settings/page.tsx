@@ -73,7 +73,10 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
           <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="entryLevelOnly" defaultChecked={s.entryLevelOnly} /> Only Entry level &amp; Associate jobs (LinkedIn experience filter)</label></div>
           <div style={{ marginTop: 10, maxWidth: 360 }}><label>Skip jobs asking for more than (years, 0 = off)</label><input name="maxYearsRequired" type="number" min={0} defaultValue={s.maxYearsRequired} /></div>
           <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="easyApplyOnly" defaultChecked={s.easyApplyOnly} /> Easy Apply only</label></div>
-          <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="externalApply" defaultChecked={s.externalApply} /> Also apply on company websites (LinkedIn and Naukri jobs whose Apply opens the company&apos;s own site; sites needing an account go to Action needed)</label></div>
+          <div className="chips" style={{ marginTop: 10 }}><label><input type="checkbox" name="externalApply" defaultChecked={s.externalApply} /> Also apply on company websites (LinkedIn and Naukri jobs whose Apply opens the company&apos;s own site; the agent signs in, or creates an account, on sites that need one)</label></div>
+          <div style={{ marginTop: 10, maxWidth: 420 }}><label>Email for new company-site accounts</label>
+            <input name="accountEmail" type="email" defaultValue={s.accountEmail} />
+            <p className="small muted">Accounts and their passwords are listed under Site accounts.</p></div>
           <div className="row">
             <div><label>Exclude companies (comma or new line)</label><textarea name="excludeCompanies" defaultValue={s.excludeCompanies.join("\n")} /></div>
             <div><label>Exclude titles containing</label><textarea name="excludeTitleKeywords" defaultValue={s.excludeTitleKeywords.join("\n")} /></div>
