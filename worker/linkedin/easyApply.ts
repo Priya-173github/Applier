@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import type { Locator, Page } from "playwright";
 import { resolveAnswer } from "../../lib/answers";
-import { getProfile } from "../../lib/config";
+import { getProfile, getSettings } from "../../lib/config";
+import { applyExternal } from "../external/apply";
 import { get, logEvent, run } from "../../lib/db";
 import { pause, safeClick, saveHtml, screenshot, typingDelay } from "../browser";
 import { ensureLoggedIn } from "./session";
@@ -300,8 +301,19 @@ export async function easyApply(page: Page, job: Job): Promise<ApplyResult> {
   if (/Applied\s+\d+\s+\w+\s+ago|Application submitted/i.test(body)) return { status: "skipped", reason: "Already applied", answers };
 
   const main = page.locator("main");
-  const button = main.getByRole("button", { name: /easy apply/i }).or(main.getByRole("link", { name: /easy apply/i })).first();
-  if (!(await button.isVisible({ timeout: 5000 }).catch(() => false))) return { status: "skipped", reason: "No Easy Apply button", answers };
+  // This job's own button only: named exactly "Easy Apply" (recommended-job cards below also mention Easy Apply).
+  const button = main.getByRole("button", { name: /^\s*easy apply\s*$/i }).or(main.getByRole("link", { name: /^\s*easy apply\s*$/i }))
+    .or(main.locator('[aria-label^="Easy Apply to" i]')).first();
+  if (!(await button.isVisible({ timeout: 5000 }).catch(() => false))) {
+    // Really a company-site job (LinkedIn shows "Apply ↗"): use the company-site flow when it's switched on.
+    const ext = main.locator('[aria-label="Apply on company website" i]').or(main.getByRole("link", { name: /^\s*apply\s*$/i })).first();
+    if (await ext.isVisible().catch(() => false)) {
+      run("UPDATE jobs SET apply_type = 'external' WHERE id = ?", job.id);
+      if (getSettings().externalApply) return applyExternal(page, { ...job, url: `https://www.linkedin.com/jobs/view/${job.external_id}/` });
+      return { status: "skipped", reason: "Applies on company site", answers };
+    }
+    return { status: "skipped", reason: "No Easy Apply button", answers };
+  }
   await safeClick(button);
   await pause(2000, 3000);
 

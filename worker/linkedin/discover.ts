@@ -195,8 +195,10 @@ export async function readJob(page: Page, id: string) {
       description = i >= 0 ? main.slice(i, i + 15000) : main.slice(0, 15000);
     }
     const buttons = [...document.querySelectorAll("main button, main a")].map((b) => (b as HTMLElement).innerText.trim());
-    const easy = buttons.some((t) => /^easy apply$/i.test(t) || /easy apply/i.test(t));
-    const external = !easy && buttons.some((t) => /^apply$/i.test(t));
+    // Only this job's own button counts: its text is exactly "Easy Apply" / "Apply". The "More jobs" cards
+    // further down also say "Easy Apply", but inside longer text (title, company...).
+    const easy = !!document.querySelector('main [aria-label^="Easy Apply to" i]') || buttons.some((t) => /^easy apply$/i.test(t.replace(/\s+/g, " ")));
+    const external = !easy && (!!document.querySelector('main [aria-label="Apply on company website" i]') || buttons.some((t) => /^apply$/i.test(t)));
     const alreadyApplied = /Applied\s+\d+\s+\w+\s+ago|Application submitted/i.test(topCard + " " + buttons.join(" "));
     const location = topCard.split("·")[0]?.trim().slice(0, 120) ?? "";
     // Signs that someone is actually reading applications.
